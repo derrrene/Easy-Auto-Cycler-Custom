@@ -49,6 +49,7 @@ public class PossibleTradeEntry {
 
     private final String displayName;
     private final String searchText;
+    @Nullable private Component cachedLowestPriceComponent;
 
     public PossibleTradeEntry(
         int tier,
@@ -150,6 +151,7 @@ public class PossibleTradeEntry {
         this.maxCostB = Math.max(this.maxCostB, otherMaxB);
         this.minResultCount = Math.min(this.minResultCount, otherMinRes);
         this.maxResultCount = Math.max(this.maxResultCount, otherMaxRes);
+        this.cachedLowestPriceComponent = null;
     }
 
     public int getTier() { return tier; }
@@ -197,6 +199,9 @@ public class PossibleTradeEntry {
     }
 
     public Component getLowestPriceComponent() {
+        if (cachedLowestPriceComponent != null) {
+            return cachedLowestPriceComponent;
+        }
         String costUnit = isEmeraldCost() ? "em" : costAStack.getHoverName().getString();
         MutableComponent comp = Component.empty();
         if (minCostA < maxCostA) {
@@ -209,6 +214,7 @@ public class PossibleTradeEntry {
             comp.append(Component.literal(" + " + minCostB + " " + costBStack.getHoverName().getString())
                 .withStyle(ChatFormatting.DARK_GRAY));
         }
+        cachedLowestPriceComponent = comp;
         return comp;
     }
 

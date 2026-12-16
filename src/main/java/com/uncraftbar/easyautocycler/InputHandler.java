@@ -5,9 +5,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.network.chat.Component;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
-import org.lwjgl.glfw.GLFW;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 
 public class InputHandler {
 
@@ -15,26 +16,9 @@ public class InputHandler {
     public void onKeyInput(InputEvent.Key event) {
         Minecraft mc = Minecraft.getInstance();
         Screen currentScreen = mc.screen;
+        if (currentScreen != null) return;
 
-        if (currentScreen instanceof MerchantScreen merchantScreen) {
-            if (Keybindings.toggleAutoTradeKey != null
-                    && Keybindings.toggleAutoTradeKey.matches(event.getKey(), event.getScanCode())
-                    && event.getAction() == GLFW.GLFW_PRESS) {
-                EasyAutoCyclerMod.LOGGER.info("--- Toggle Key Pressed (MerchantScreen)! ---");
-                AutomationManager.INSTANCE.toggle();
-                return;
-            }
-            if (Keybindings.openTradesKey != null
-                    && Keybindings.openTradesKey.matches(event.getKey(), event.getScanCode())
-                    && event.getAction() == GLFW.GLFW_PRESS) {
-                mc.setScreen(new ConfigScreen(merchantScreen,
-                        Component.translatable("gui.easyautocycler.config.title"),
-                        ConfigScreen.Tab.POSSIBLE_TRADES));
-                return;
-            }
-        }
-
-        if (currentScreen == null && Keybindings.openTradesKey != null && Keybindings.openTradesKey.consumeClick()) {
+        if (Keybindings.openTradesKey != null && Keybindings.openTradesKey.consumeClick()) {
             mc.setScreen(new ConfigScreen(null,
                     Component.translatable("gui.easyautocycler.config.title"),
                     ConfigScreen.Tab.POSSIBLE_TRADES));
@@ -43,7 +27,29 @@ public class InputHandler {
 
         if (Keybindings.openConfigKey != null && Keybindings.openConfigKey.consumeClick()) {
             EasyAutoCyclerMod.LOGGER.info("--- Open Config Key Pressed! ---");
-            mc.setScreen(new ConfigScreen(currentScreen, Component.translatable("gui.easyautocycler.config.title")));
+            mc.setScreen(new ConfigScreen(null, Component.translatable("gui.easyautocycler.config.title")));
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public void onScreenKeyPressed(ScreenEvent.KeyPressed.Pre event) {
+        if (event.isCanceled()) return;
+        if (!(event.getScreen() instanceof MerchantScreen merchantScreen)) return;
+
+        Minecraft mc = Minecraft.getInstance();
+        if (Keybindings.toggleAutoTradeKey != null
+                && Keybindings.toggleAutoTradeKey.matches(event.getKeyCode(), event.getScanCode())) {
+            EasyAutoCyclerMod.LOGGER.info("--- Toggle Key Pressed (MerchantScreen)! ---");
+            AutomationManager.INSTANCE.toggle();
+            event.setCanceled(true);
+            return;
+        }
+        if (Keybindings.openTradesKey != null
+                && Keybindings.openTradesKey.matches(event.getKeyCode(), event.getScanCode())) {
+            mc.setScreen(new ConfigScreen(merchantScreen,
+                    Component.translatable("gui.easyautocycler.config.title"),
+                    ConfigScreen.Tab.POSSIBLE_TRADES));
+            event.setCanceled(true);
         }
     }
 }

@@ -69,11 +69,16 @@ public class SuggestingEditBox extends EditBox {
         }
 
         boolean namespaced = query.indexOf(':') >= 0;
-        matches = suggestions.stream()
-            .filter(id -> matches(id, query, namespaced))
-            .filter(id -> !id.equalsIgnoreCase(query))
-            .limit(MAX_VISIBLE_SUGGESTIONS)
-            .toList();
+        List<String> matched = new ArrayList<>(MAX_VISIBLE_SUGGESTIONS);
+        for (String id : suggestions) {
+            if (matches(id, query, namespaced) && !id.equalsIgnoreCase(query)) {
+                matched.add(id);
+                if (matched.size() >= MAX_VISIBLE_SUGGESTIONS) {
+                    break;
+                }
+            }
+        }
+        matches = matched;
 
         if (matches.isEmpty()) {
             setSuggestion(null);
@@ -152,6 +157,8 @@ public class SuggestingEditBox extends EditBox {
             dropdownY = getY() - dropdownHeight - 2;
         }
 
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, 0, 150);
         graphics.fill(dropdownX - 1, dropdownY - 1, dropdownX + dropdownWidth + 1,
             dropdownY + dropdownHeight + 1, 0xFF050607);
         graphics.fill(dropdownX, dropdownY, dropdownX + dropdownWidth,
@@ -168,13 +175,18 @@ public class SuggestingEditBox extends EditBox {
             graphics.drawString(font, matches.get(index), dropdownX + 4, rowY + 2,
                 index == selectedSuggestion ? 0xFFFFFFFF : 0xFFD5DAE2, false);
         }
+        graphics.pose().popPose();
+    }
+
+    public boolean isPointInDropdown(double mouseX, double mouseY) {
+        return isFocused() && dropdownHeight > 0
+            && mouseX >= dropdownX && mouseX < dropdownX + dropdownWidth
+            && mouseY >= dropdownY && mouseY < dropdownY + dropdownHeight;
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0 && isFocused() && dropdownHeight > 0
-                && mouseX >= dropdownX && mouseX < dropdownX + dropdownWidth
-                && mouseY >= dropdownY && mouseY < dropdownY + dropdownHeight) {
+        if (button == 0 && isPointInDropdown(mouseX, mouseY)) {
             int index = ((int) mouseY - dropdownY - 1) / SUGGESTION_ROW_HEIGHT;
             acceptSuggestion(Math.max(0, Math.min(matches.size() - 1, index)));
             return true;

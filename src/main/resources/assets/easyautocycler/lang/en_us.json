@@ -52,6 +52,8 @@
   "chat.easyautocycler.started": "Started auto trade cycling.",
   "chat.easyautocycler.started_profession": "Auto-cycling started for %s (%s active filters).",
   "chat.easyautocycler.error.noconfig_profession": "§eWarning: No filters configured for %s. Cycling will not stop automatically.",
+  "chat.easyautocycler.error.cannot_cycle": "§cCannot cycle: this villager's trades are locked or cannot be cycled.",
+  "chat.easyautocycler.stopped.locked": "§eAuto-cycling stopped: villager trades are now locked.",
   "chat.easyautocycler.warn.below_min_price": "§eWarning: Filter '%s' max price (%s) is below %s's base min (%s %s) — only matches with discounts.",
   "chat.easyautocycler.stopped.reason": "Stopped auto trade cycling: %s",  "chat.easyautocycler.found": "§aTarget trade found!",
   "chat.easyautocycler.item_found": "§aTarget item trade found!",

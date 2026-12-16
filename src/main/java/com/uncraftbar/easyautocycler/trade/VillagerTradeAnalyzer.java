@@ -39,6 +39,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -51,14 +52,27 @@ import java.util.Optional;
  * or wandering trader without cycling the villager in-world.
  */
 public final class VillagerTradeAnalyzer {
+    private record AnalysisCacheKey(
+        String professionKey,
+        VillagerType villagerType,
+        boolean tradeRebalance,
+        boolean singleplayer
+    ) {}
+
     private static final Map<VillagerProfession, Int2ObjectMap<VillagerTrades.ItemListing[]>> MULTIPLAYER_CACHE = new HashMap<>();
     @Nullable private static Int2ObjectMap<VillagerTrades.ItemListing[]> MULTIPLAYER_WANDERER_CACHE = null;
+    private static final Map<AnalysisCacheKey, List<PossibleTradeEntry>> ANALYSIS_CACHE = new HashMap<>();
+    private static final Map<String, Optional<Field>> INT_FIELD_CACHE = new HashMap<>();
+    private static final Map<String, Optional<Field>> TYPE_FIELD_CACHE = new HashMap<>();
+    private static final BoundaryRandomSource MIN_BOUNDARY_RNG = new BoundaryRandomSource(false);
+    private static final BoundaryRandomSource MAX_BOUNDARY_RNG = new BoundaryRandomSource(true);
 
     private VillagerTradeAnalyzer() {}
 
     public static void clearCache() {
         MULTIPLAYER_CACHE.clear();
         MULTIPLAYER_WANDERER_CACHE = null;
+        ANALYSIS_CACHE.clear();
     }
 
     public static List<VillagerProfession> getAvailableProfessions() {
@@ -80,33 +94,66 @@ public final class VillagerTradeAnalyzer {
             return List.of();
         }
 
+        VillagerType safeType = villagerType != null ? villagerType : VillagerType.PLAINS;
+        boolean tradeRebalance = level.enabledFeatures().contains(FeatureFlags.TRADE_REBALANCE);
+        boolean singleplayer = Minecraft.getInstance().getSingleplayerServer() != null;
+        AnalysisCacheKey cacheKey = new AnalysisCacheKey(
+            VillagerContextTracker.professionKey(profession, false),
+            safeType,
+            tradeRebalance,
+            singleplayer
+        );
+        List<PossibleTradeEntry> cached = ANALYSIS_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
         Int2ObjectMap<VillagerTrades.ItemListing[]> tradeMap = getTradesForProfession(profession, level);
         if (tradeMap == null || tradeMap.isEmpty()) {
+            ANALYSIS_CACHE.put(cacheKey, List.of());
             return List.of();
         }
 
-        Villager dummy = new Villager(EntityType.VILLAGER, level, villagerType);
+        Villager dummy = new Villager(EntityType.VILLAGER, level, safeType);
         Map<String, PossibleTradeEntry> aggregated = new LinkedHashMap<>();
 
         for (int tier = 1; tier <= 5; tier++) {
             VillagerTrades.ItemListing[] listings = tradeMap.get(tier);
             if (listings == null || listings.length == 0) continue;
 
-            dummy.setVillagerData(new VillagerData(villagerType, profession, tier));
+            dummy.setVillagerData(new VillagerData(safeType, profession, tier));
             for (VillagerTrades.ItemListing listing : listings) {
                 if (listing == null) continue;
                 analyzeListing(listing, tier, dummy, level, aggregated);
             }
         }
 
-        return new ArrayList<>(aggregated.values());
+        List<PossibleTradeEntry> result = Collections.unmodifiableList(new ArrayList<>(aggregated.values()));
+        ANALYSIS_CACHE.put(cacheKey, result);
+        return result;
     }
 
     public static List<PossibleTradeEntry> analyzeWanderingTrader(@Nullable Level level) {
         if (level == null) return List.of();
 
+        boolean tradeRebalance = level.enabledFeatures().contains(FeatureFlags.TRADE_REBALANCE);
+        boolean singleplayer = Minecraft.getInstance().getSingleplayerServer() != null;
+        AnalysisCacheKey cacheKey = new AnalysisCacheKey(
+            "minecraft:wandering_trader",
+            VillagerType.PLAINS,
+            tradeRebalance,
+            singleplayer
+        );
+        List<PossibleTradeEntry> cached = ANALYSIS_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
         Int2ObjectMap<VillagerTrades.ItemListing[]> tradeMap = getWandererTrades(level);
-        if (tradeMap == null || tradeMap.isEmpty()) return List.of();
+        if (tradeMap == null || tradeMap.isEmpty()) {
+            ANALYSIS_CACHE.put(cacheKey, List.of());
+            return List.of();
+        }
 
         Villager dummy = new Villager(EntityType.VILLAGER, level, VillagerType.PLAINS);
         Map<String, PossibleTradeEntry> aggregated = new LinkedHashMap<>();
@@ -120,7 +167,9 @@ public final class VillagerTradeAnalyzer {
             }
         }
 
-        return new ArrayList<>(aggregated.values());
+        List<PossibleTradeEntry> result = Collections.unmodifiableList(new ArrayList<>(aggregated.values()));
+        ANALYSIS_CACHE.put(cacheKey, result);
+        return result;
     }
 
     @Nullable
@@ -221,12 +270,22 @@ public final class VillagerTradeAnalyzer {
             analyzeTreasureMapListing(listing, tier, out);
             return;
         }
+        if (className.endsWith("EmeraldForItems")
+                || className.endsWith("ItemsForEmeralds")
+                || className.endsWith("ItemsAndEmeraldsToItems")
+                || className.endsWith("EmeraldsForVillagerTypeItem")
+                || className.endsWith("SuspiciousStewForEmerald")) {
+            probeOffer(listing, tier, dummy, MIN_BOUNDARY_RNG, out);
+            return;
+        }
 
         // General probe for all vanilla & modded ItemListings: min boundary, max boundary, and 64 samples
-        probeOffer(listing, tier, dummy, new BoundaryRandomSource(false), out);
-        probeOffer(listing, tier, dummy, new BoundaryRandomSource(true), out);
+        probeOffer(listing, tier, dummy, MIN_BOUNDARY_RNG, out);
+        probeOffer(listing, tier, dummy, MAX_BOUNDARY_RNG, out);
+        RandomSource seededRng = RandomSource.create(0L);
         for (int seed = 1; seed <= 64; seed++) {
-            probeOffer(listing, tier, dummy, RandomSource.create(seed * 7919L + tier * 31L), out);
+            seededRng.setSeed(seed * 7919L + tier * 31L);
+            probeOffer(listing, tier, dummy, seededRng, out);
         }
     }
 
@@ -383,14 +442,22 @@ public final class VillagerTradeAnalyzer {
         Map<ResourceLocation, int[]> bounds = new LinkedHashMap<>(); // [minLvl, maxLvl, minEmerald]
         Map<ResourceLocation, String> names = new HashMap<>();
 
+        int globalMinMod = Math.max(1, Math.round(6 * 0.85f));
+        int globalMaxMod = Math.max(globalMinMod, Math.round((20 + 2 * (enchantability / 4)) * 1.15f));
+        @SuppressWarnings("unchecked")
+        List<EnchantmentInstance>[] precomputedByModLevel = new List[globalMaxMod - globalMinMod + 1];
+        for (int modLevel = globalMinMod; modLevel <= globalMaxMod; modLevel++) {
+            precomputedByModLevel[modLevel - globalMinMod] =
+                EnchantmentHelper.getAvailableEnchantmentResults(modLevel, stack, pool.stream());
+        }
+
         for (int i = 5; i <= 19; i++) {
             int emeraldCost = Math.max(1, Math.min(64, baseCost + i));
-            int lowMod = Math.max(1, Math.round((i + 1) * 0.85f));
-            int highMod = Math.max(lowMod, Math.round((i + 1 + 2 * (enchantability / 4)) * 1.15f));
+            int lowMod = Math.max(globalMinMod, Math.round((i + 1) * 0.85f));
+            int highMod = Math.min(globalMaxMod, Math.max(lowMod, Math.round((i + 1 + 2 * (enchantability / 4)) * 1.15f)));
 
             for (int modLevel = lowMod; modLevel <= highMod; modLevel++) {
-                List<EnchantmentInstance> available =
-                    EnchantmentHelper.getAvailableEnchantmentResults(modLevel, stack, pool.stream());
+                List<EnchantmentInstance> available = precomputedByModLevel[modLevel - globalMinMod];
                 for (EnchantmentInstance inst : available) {
                     ResourceLocation id = inst.enchantment.unwrapKey().map(ResourceKey::location).orElse(null);
                     if (id == null) continue;
@@ -674,9 +741,17 @@ public final class VillagerTradeAnalyzer {
 
     private static int getIntField(Object target, String preferredName, int fallback) {
         try {
-            Field f = target.getClass().getDeclaredField(preferredName);
-            f.setAccessible(true);
-            return f.getInt(target);
+            String cacheKey = target.getClass().getName() + "#" + preferredName;
+            Optional<Field> fieldOpt = INT_FIELD_CACHE.computeIfAbsent(cacheKey, k -> {
+                try {
+                    Field f = target.getClass().getDeclaredField(preferredName);
+                    f.setAccessible(true);
+                    return Optional.of(f);
+                } catch (Throwable ignored) {
+                    return Optional.empty();
+                }
+            });
+            return fieldOpt.isPresent() ? fieldOpt.get().getInt(target) : fallback;
         } catch (Throwable ignored) {
             return fallback;
         }
@@ -684,16 +759,25 @@ public final class VillagerTradeAnalyzer {
 
     @SuppressWarnings("unchecked")
     private static <T> T getFieldByType(Object target, Class<T> type, T fallback) {
-        for (Field f : target.getClass().getDeclaredFields()) {
-            if (type.isAssignableFrom(f.getType())) {
-                try {
-                    f.setAccessible(true);
-                    Object val = f.get(target);
-                    if (val != null) {
-                        return (T) val;
-                    }
-                } catch (Throwable ignored) {}
+        String cacheKey = target.getClass().getName() + "#" + type.getName();
+        Optional<Field> fieldOpt = TYPE_FIELD_CACHE.computeIfAbsent(cacheKey, k -> {
+            for (Field f : target.getClass().getDeclaredFields()) {
+                if (type.isAssignableFrom(f.getType())) {
+                    try {
+                        f.setAccessible(true);
+                        return Optional.of(f);
+                    } catch (Throwable ignored) {}
+                }
             }
+            return Optional.empty();
+        });
+        if (fieldOpt.isPresent()) {
+            try {
+                Object val = fieldOpt.get().get(target);
+                if (val != null) {
+                    return (T) val;
+                }
+            } catch (Throwable ignored) {}
         }
         return fallback;
     }

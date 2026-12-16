@@ -17,8 +17,10 @@ import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.entity.npc.VillagerProfession;
 import net.minecraft.world.entity.npc.VillagerType;
 import net.minecraft.world.item.ItemStack;
@@ -123,6 +125,9 @@ public class ConfigScreen extends Screen {
     private Component errorText = Component.empty();
     private Component statusBanner = Component.empty();
     private long statusExpiresMs = 0L;
+    private boolean cachedDirty = false;
+    private String cachedSpeedCaption = "Max";
+    @Nullable private FormattedCharSequence cachedLowestBanner = null;
 
     public ConfigScreen(@Nullable Screen previousScreen, Component title) {
         this(previousScreen, title, Tab.FILTERS);
@@ -147,6 +152,7 @@ public class ConfigScreen extends Screen {
         this.cycleDelayValue = originalCycleDelay;
         this.quitSecondsValue = originalQuitSeconds;
         this.maxCyclesValue = originalMaxCycles;
+        this.cachedSpeedCaption = formatSpeedCaption(cycleDelayValue);
 
         MerchantScreen merchantScreen = previousScreen instanceof MerchantScreen ms ? ms : null;
         VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(merchantScreen);
@@ -201,6 +207,7 @@ public class ConfigScreen extends Screen {
         } else {
             initPossibleTradesTab(left, contentWidth, bodyTop);
         }
+        refreshDirtyFlag();
     }
 
     private boolean showProfessionArrows() {
@@ -224,6 +231,7 @@ public class ConfigScreen extends Screen {
                 (button, value) -> {
                     draftMatchAnyByProfession.put(currentProfessionKey(), value);
                     updateMatchModeTooltip();
+                    refreshDirtyFlag();
                 });
         addRenderableWidget(matchModeButton);
         updateMatchModeTooltip();
@@ -231,7 +239,7 @@ public class ConfigScreen extends Screen {
         int listY = bodyTop + GuiTheme.CONTROL_HEIGHT + 5;
         int footerTop = panel.bottom() - FOOTER_HEIGHT;
         int settingsTop = footerTop - SETTINGS_HEIGHT;
-        filtersContainer = new ScrollableContainer(left, listY, contentWidth, Math.max(44, settingsTop - listY - 4));
+        filtersContainer = new ScrollableContainer(left, listY, contentWidth, Math.max(24, settingsTop - listY - 4));
         addRenderableWidget(filtersContainer);
 
         // Cycling speed & quit limit inputs
@@ -243,17 +251,27 @@ public class ConfigScreen extends Screen {
 
         cycleDelayInput = createSettingInput(inputX1, inputY, colW,
             Component.translatable("gui.easyautocycler.config.cycle_delay"), cycleDelayValue,
-            v -> cycleDelayValue = v);
+            v -> {
+                cycleDelayValue = v;
+                cachedSpeedCaption = formatSpeedCaption(v);
+                refreshDirtyFlag();
+            });
         cycleDelayInput.setTooltip(Tooltip.create(Component.translatable("gui.easyautocycler.config.cycle_delay.tooltip")));
 
         quitSecondsInput = createSettingInput(inputX2, inputY, colW,
             Component.translatable("gui.easyautocycler.config.quit_seconds"), quitSecondsValue,
-            v -> quitSecondsValue = v);
+            v -> {
+                quitSecondsValue = v;
+                refreshDirtyFlag();
+            });
         quitSecondsInput.setTooltip(Tooltip.create(Component.translatable("gui.easyautocycler.config.quit_seconds.tooltip")));
 
         maxCyclesInput = createSettingInput(inputX3, inputY, Math.max(50, left + contentWidth - 8 - inputX3),
             Component.translatable("gui.easyautocycler.config.max_cycles"), maxCyclesValue,
-            v -> maxCyclesValue = v);
+            v -> {
+                maxCyclesValue = v;
+                refreshDirtyFlag();
+            });
         maxCyclesInput.setTooltip(Tooltip.create(Component.translatable("gui.easyautocycler.config.max_cycles.tooltip")));
 
         int footerY = footerTop + 5;
@@ -345,7 +363,7 @@ public class ConfigScreen extends Screen {
         addRenderableWidget(Button.builder(Component.translatable("gui.easyautocycler.filters.back"), b -> switchTab(Tab.FILTERS))
             .pos(left + half + GuiTheme.GAP, footerY).size(contentWidth - half - GuiTheme.GAP, GuiTheme.CONTROL_HEIGHT).build());
 
-        loadSelectedProfessionTrades();
+        applyFilterAndSort();
     }
 
     private void switchTab(Tab target) {
@@ -371,20 +389,25 @@ public class ConfigScreen extends Screen {
     }
 
     @Override
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.renderBackground(graphics, mouseX, mouseY, partialTick);
+        if (panel == null) return;
+
+        GuiTheme.panel(graphics, panel.x(), panel.y(), panel.right(), panel.bottom());
+        if (activeTab == Tab.FILTERS) {
+            int footerTop = panel.bottom() - FOOTER_HEIGHT;
+            int settingsTop = footerTop - SETTINGS_HEIGHT;
+            GuiTheme.section(graphics, panel.innerLeft(), settingsTop, panel.innerRight(), footerTop - 4);
+        }
+    }
+
+    @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         pendingTooltipStack = null;
         pendingCustomTooltip = null;
-        renderBackground(graphics, mouseX, mouseY, partialTick);
-        GuiTheme.panel(graphics, panel.x(), panel.y(), panel.right(), panel.bottom());
 
         int left = panel.innerLeft();
         int contentWidth = panel.innerWidth();
-        int footerTop = panel.bottom() - FOOTER_HEIGHT;
-        if (activeTab == Tab.FILTERS) {
-            int settingsTop = footerTop - SETTINGS_HEIGHT;
-            GuiTheme.section(graphics, left, settingsTop, panel.innerRight(), footerTop - 4);
-        }
-        graphics.flush();
 
         super.render(graphics, mouseX, mouseY, partialTick);
 
@@ -396,7 +419,7 @@ public class ConfigScreen extends Screen {
         }
 
         // Header title & subtitle
-        boolean dirty = hasUnsavedChanges();
+        boolean dirty = cachedDirty;
         Component renderedTitle = dirty
             ? title.copy().append(Component.literal(" *").withStyle(ChatFormatting.GOLD))
             : title;
@@ -421,7 +444,9 @@ public class ConfigScreen extends Screen {
                 selectedProfessionName(), currentFilters().size());
             subtitleColor = GuiTheme.MUTED;
         }
-        graphics.drawString(font, subtitle, left, panel.y() + 20, subtitleColor, false);
+        FormattedCharSequence clippedSubtitle = Language.getInstance().getVisualOrder(
+            font.substrByWidth(subtitle, contentWidth));
+        graphics.drawString(font, clippedSubtitle, left, panel.y() + 20, subtitleColor, false);
 
         // Profession Header center banner
         int profY = panel.y() + HEADER_HEIGHT + TAB_BAR_HEIGHT + 2;
@@ -451,9 +476,8 @@ public class ConfigScreen extends Screen {
 
     private void renderFiltersTabOverlay(GuiGraphics graphics) {
         if (cycleDelayInput != null) {
-            String speedTag = formatSpeedCaption(cycleDelayInput.getValue());
             graphics.drawString(font,
-                Component.translatable("gui.easyautocycler.config.cycle_delay_label", speedTag),
+                Component.translatable("gui.easyautocycler.config.cycle_delay_label", cachedSpeedCaption),
                 cycleDelayInput.getX(), cycleDelayInput.getY() - 10, GuiTheme.MUTED, false);
         }
         if (quitSecondsInput != null) {
@@ -480,16 +504,8 @@ public class ConfigScreen extends Screen {
         int bodyTop = panel.y() + HEADER_HEIGHT + TAB_BAR_HEIGHT + 2 + PROF_BAR_HEIGHT + 2;
         int bannerY = bodyTop + GuiTheme.CONTROL_HEIGHT + 4;
         GuiTheme.section(graphics, left, bannerY, left + contentWidth, bannerY + 18);
-        PossibleTradeEntry lowest = findLowestPriceMatch();
-        if (lowest != null) {
-            String costName = lowest.isEmeraldCost() ? "emeralds" : lowest.getCostAStack().getHoverName().getString();
-            Component summary = Component.empty()
-                .append(Component.literal("Lowest Price: ").withStyle(ChatFormatting.GOLD))
-                .append(Component.literal(font.plainSubstrByWidth(lowest.getDisplayName(), 165)).withStyle(ChatFormatting.WHITE))
-                .append(Component.literal(" — ").withStyle(ChatFormatting.DARK_GRAY))
-                .append(Component.literal(lowest.getMinCostA() + " " + costName).withStyle(ChatFormatting.GREEN))
-                .append(Component.literal(" (" + lowest.formatPriceRange() + ") [Lv." + lowest.getTier() + "]").withStyle(ChatFormatting.GRAY));
-            graphics.drawString(font, summary, left + 6, bannerY + 5, GuiTheme.TEXT, false);
+        if (cachedLowestBanner != null) {
+            graphics.drawString(font, cachedLowestBanner, left + 6, bannerY + 5, GuiTheme.TEXT, false);
         } else {
             graphics.drawString(font, Component.translatable("gui.easyautocycler.trades.empty"), left + 6, bannerY + 5, GuiTheme.MUTED, false);
         }
@@ -555,6 +571,7 @@ public class ConfigScreen extends Screen {
         updateMatchModeTooltip();
         refreshFiltersList();
         updateFiltersTabLabel();
+        refreshDirtyFlag();
     }
 
     private void openFilterEditor(@Nullable FilterEntry filterToEdit) {
@@ -566,6 +583,7 @@ public class ConfigScreen extends Screen {
                 activeFilters.add(newFilter);
                 refreshFiltersList();
                 updateFiltersTabLabel();
+                refreshDirtyFlag();
             }, profName, allTrades));
             return;
         }
@@ -576,12 +594,14 @@ public class ConfigScreen extends Screen {
             Minecraft.getInstance().setScreen(new FilterEditorScreen(this, copy, ignored -> {
                 activeFilters.set(index, copy);
                 refreshFiltersList();
+                refreshDirtyFlag();
             }, profName, allTrades));
         }
     }
 
     private void refreshFiltersList() {
         if (filtersContainer == null) return;
+        int prevScroll = filtersContainer.getScrollOffset();
         filtersContainer.clearWidgets();
         int usableWidth = filtersContainer.getWidth() - 10;
         List<FilterEntry> activeFilters = currentFilters();
@@ -596,7 +616,10 @@ public class ConfigScreen extends Screen {
                     .withStyle(value ? ChatFormatting.GREEN : ChatFormatting.GRAY))
                 .withValues(true, false).withInitialValue(filter.isEnabled()).displayOnlyValue()
                 .create(x + 5, y + 7, 38, 20, Component.translatable("gui.easyautocycler.filters.enabled"),
-                    (button, value) -> filter.setEnabled(value));
+                    (button, value) -> {
+                        filter.setEnabled(value);
+                        refreshDirtyFlag();
+                    });
 
             Component rowLabel = filter.getDisplayName();
             Component rowTooltip = null;
@@ -629,12 +652,14 @@ public class ConfigScreen extends Screen {
                 activeFilters.remove(filter);
                 refreshFiltersList();
                 updateFiltersTabLabel();
+                refreshDirtyFlag();
             }).pos(x + usableWidth - deleteWidth, y + 6).size(deleteWidth, 20).build();
 
             filtersContainer.addWidget(toggle);
             filtersContainer.addWidget(edit);
             filtersContainer.addWidget(delete);
         }
+        filtersContainer.setScrollOffset(prevScroll);
     }
 
     private void updateFiltersTabLabel() {
@@ -718,7 +743,25 @@ public class ConfigScreen extends Screen {
         };
         list.sort(comparator);
         filteredTrades = list;
+        rebuildLowestBanner();
         rebuildTradeRows();
+    }
+
+    private void rebuildLowestBanner() {
+        PossibleTradeEntry lowest = findLowestPriceMatch();
+        if (lowest == null || panel == null) {
+            cachedLowestBanner = null;
+            return;
+        }
+        String costName = lowest.isEmeraldCost() ? "emeralds" : lowest.getCostAStack().getHoverName().getString();
+        Component summary = Component.empty()
+            .append(Component.literal("Lowest Price: ").withStyle(ChatFormatting.GOLD))
+            .append(Component.literal(font.plainSubstrByWidth(lowest.getDisplayName(), 165)).withStyle(ChatFormatting.WHITE))
+            .append(Component.literal(" — ").withStyle(ChatFormatting.DARK_GRAY))
+            .append(Component.literal(lowest.getMinCostA() + " " + costName).withStyle(ChatFormatting.GREEN))
+            .append(Component.literal(" (" + lowest.formatPriceRange() + ") [Lv." + lowest.getTier() + "]").withStyle(ChatFormatting.GRAY));
+        cachedLowestBanner = Language.getInstance().getVisualOrder(
+            font.substrByWidth(summary, Math.max(40, panel.innerWidth() - 12)));
     }
 
     private void rebuildTradeRows() {
@@ -766,6 +809,11 @@ public class ConfigScreen extends Screen {
             origList.add(new FilterEntry(filter));
         }
         updateFiltersTabLabel();
+        refreshDirtyFlag();
+    }
+
+    private void refreshDirtyFlag() {
+        this.cachedDirty = hasUnsavedChanges();
     }
 
     @Nullable
@@ -857,18 +905,45 @@ public class ConfigScreen extends Screen {
 
     private final class TradeRowWidget extends AbstractWidget {
         private final PossibleTradeEntry entry;
+        private final ItemStack displayCostA;
+        private final int costAX;
+        private final int costBX;
+        private final int resultX;
+        private final int textX;
+        private final String clippedTitle;
+        private final FormattedCharSequence clippedLowestPrice;
         private final int addBtnX;
         private final int addBtnW = 38;
         private final int editBtnX;
         private final int editBtnW = 32;
         private final int btnYOffset = 6;
         private final int btnH = 20;
+        @Nullable private List<Component> cachedRandomEnchantTooltip;
 
         TradeRowWidget(int x, int y, int width, int height, PossibleTradeEntry entry) {
             super(x, y, width, height, Component.literal(entry.getDisplayName()));
             this.entry = entry;
             this.editBtnX = x + width - editBtnW - 4;
             this.addBtnX = editBtnX - addBtnW - 4;
+
+            this.displayCostA = entry.getCostAStack().copy();
+            this.displayCostA.setCount(Math.max(1, entry.getMinCostA()));
+
+            this.costAX = x + 26;
+            int nextX = costAX + 18;
+            boolean hasCostB = !entry.getCostBStack().isEmpty();
+            this.costBX = hasCostB ? nextX : -1;
+            if (hasCostB) {
+                nextX += 18;
+            }
+            this.resultX = nextX + 11;
+            this.textX = resultX + 22;
+
+            int maxTextW = Math.max(40, addBtnX - textX - 6);
+            String titleStr = entry.getDisplayName() + entry.formatResultCountRange();
+            this.clippedTitle = font.plainSubstrByWidth(titleStr, maxTextW);
+            this.clippedLowestPrice = Language.getInstance().getVisualOrder(
+                font.substrByWidth(entry.getLowestPriceComponent(), maxTextW));
         }
 
         @Override
@@ -882,30 +957,18 @@ public class ConfigScreen extends Screen {
             graphics.drawString(font, "L" + entry.getTier(), badgeX, badgeY, badgeColor, false);
 
             int iconY = getY() + 8;
-            int costAX = getX() + 26;
-            ItemStack costA = entry.getCostAStack().copy();
-            costA.setCount(Math.max(1, entry.getMinCostA()));
-            renderItemWithCount(graphics, costA, costAX, iconY);
+            renderItemWithCount(graphics, displayCostA, costAX, iconY);
 
-            int nextX = costAX + 18;
             ItemStack costB = entry.getCostBStack();
-            if (!costB.isEmpty()) {
-                renderItemWithCount(graphics, costB, nextX, iconY);
-                nextX += 18;
+            if (costBX >= 0) {
+                renderItemWithCount(graphics, costB, costBX, iconY);
             }
 
-            graphics.drawString(font, "→", nextX + 1, getY() + 12, GuiTheme.MUTED, false);
-            int resultX = nextX + 11;
+            graphics.drawString(font, "→", resultX - 10, getY() + 12, GuiTheme.MUTED, false);
             renderItemWithCount(graphics, entry.getResultStack(), resultX, iconY);
 
-            int textX = resultX + 22;
-            int maxTextW = Math.max(40, addBtnX - textX - 6);
-            String titleStr = entry.getDisplayName() + entry.formatResultCountRange();
-            String clippedTitle = font.plainSubstrByWidth(titleStr, maxTextW);
             graphics.drawString(font, clippedTitle, textX, getY() + 5, GuiTheme.TEXT, false);
-
-            Component lowestComp = entry.getLowestPriceComponent();
-            graphics.drawString(font, lowestComp, textX, getY() + 17, GuiTheme.MUTED, false);
+            graphics.drawString(font, clippedLowestPrice, textX, getY() + 17, GuiTheme.MUTED, false);
 
             int btnY = getY() + btnYOffset;
             boolean addHover = isInside(mouseX, mouseY, addBtnX, btnY, addBtnW, btnH);
@@ -915,18 +978,21 @@ public class ConfigScreen extends Screen {
 
             if (hovered) {
                 if (isInside(mouseX, mouseY, costAX, iconY, 16, 16)) {
-                    recordTooltip(costA);
-                } else if (!costB.isEmpty() && isInside(mouseX, mouseY, costAX + 18, iconY, 16, 16)) {
+                    recordTooltip(displayCostA);
+                } else if (costBX >= 0 && isInside(mouseX, mouseY, costBX, iconY, 16, 16)) {
                     recordTooltip(costB);
                 } else if (entry.hasPossibleRandomEnchants() && mouseX < addBtnX) {
-                    recordCustomTooltip(buildRandomEnchantTooltip());
+                    recordCustomTooltip(getRandomEnchantTooltip());
                 } else if (isInside(mouseX, mouseY, resultX, iconY, 16, 16)) {
                     recordTooltip(entry.getResultStack());
                 }
             }
         }
 
-        private List<Component> buildRandomEnchantTooltip() {
+        private List<Component> getRandomEnchantTooltip() {
+            if (cachedRandomEnchantTooltip != null) {
+                return cachedRandomEnchantTooltip;
+            }
             List<Component> lines = new ArrayList<>();
             lines.add(entry.getResultStack().getHoverName().copy().withStyle(ChatFormatting.AQUA));
             lines.add(Component.literal("Emerald cost: " + entry.formatPriceRange() + " (Lv. 5-19 enchants)")
@@ -942,7 +1008,8 @@ public class ConfigScreen extends Screen {
                     .append(Component.literal(lvlText).withStyle(ChatFormatting.YELLOW))
                     .append(Component.literal(" (min " + opt.minEmeraldCost() + " em)").withStyle(ChatFormatting.GREEN)));
             }
-            return lines;
+            cachedRandomEnchantTooltip = List.copyOf(lines);
+            return cachedRandomEnchantTooltip;
         }
 
         private void renderItemWithCount(GuiGraphics graphics, ItemStack stack, int x, int y) {

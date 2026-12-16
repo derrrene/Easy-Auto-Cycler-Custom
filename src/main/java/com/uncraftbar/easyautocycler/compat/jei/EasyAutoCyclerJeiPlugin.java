@@ -51,43 +51,19 @@ public class EasyAutoCyclerJeiPlugin implements IModPlugin {
         @Nullable GuiLayout.Bounds bounds
     ) {
         if (bounds == null) return null;
-        return new IGuiProperties() {
-            @Override
-            public Class<? extends Screen> screenClass() {
-                return screenClass;
-            }
-
-            @Override
-            public int guiLeft() {
-                return bounds.x();
-            }
-
-            @Override
-            public int guiTop() {
-                return bounds.y();
-            }
-
-            @Override
-            public int guiXSize() {
-                return bounds.width();
-            }
-
-            @Override
-            public int guiYSize() {
-                return bounds.height();
-            }
-
-            @Override
-            public int screenWidth() {
-                return screen.width;
-            }
-
-            @Override
-            public int screenHeight() {
-                return screen.height;
-            }
-        };
+        return new PanelGuiProperties(
+            screenClass, bounds.x(), bounds.y(), bounds.width(), bounds.height(), screen.width, screen.height);
     }
+
+    private record PanelGuiProperties(
+        Class<? extends Screen> screenClass,
+        int guiLeft,
+        int guiTop,
+        int guiXSize,
+        int guiYSize,
+        int screenWidth,
+        int screenHeight
+    ) implements IGuiProperties {}
 
     private static final class FilterGhostIngredientHandler implements IGhostIngredientHandler<FilterEditorScreen> {
         @Override

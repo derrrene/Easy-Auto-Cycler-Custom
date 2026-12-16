@@ -3,6 +3,7 @@ package com.uncraftbar.easyautocycler.config;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.uncraftbar.easyautocycler.EasyAutoCyclerMod;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.FileReader;
@@ -14,6 +15,8 @@ import java.util.Locale;
 public final class ClientConfig {
     private static final File CONFIG_FILE = new File("config/easyautocycler-client.json");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    @Nullable private static Config cachedConfig;
+    private static long cachedLastModified = Long.MIN_VALUE;
 
     private ClientConfig() {}
 
@@ -54,6 +57,18 @@ public final class ClientConfig {
             packetTimeoutSeconds = Math.max(1, Math.min(60, packetTimeoutSeconds));
             return this;
         }
+
+        public Config copy() {
+            Config copy = new Config();
+            copy.buttonLocation = this.buttonLocation;
+            copy.buttonOffsetX = this.buttonOffsetX;
+            copy.buttonOffsetY = this.buttonOffsetY;
+            copy.cycleDelayTicks = this.cycleDelayTicks;
+            copy.quitAfterSeconds = this.quitAfterSeconds;
+            copy.maxCycles = this.maxCycles;
+            copy.packetTimeoutSeconds = this.packetTimeoutSeconds;
+            return copy;
+        }
     }
 
     public static Config load() {
@@ -63,9 +78,17 @@ public final class ClientConfig {
             return defaults;
         }
 
+        long mtime = CONFIG_FILE.lastModified();
+        if (cachedConfig != null && mtime == cachedLastModified) {
+            return cachedConfig.copy();
+        }
+
         try (FileReader reader = new FileReader(CONFIG_FILE)) {
             Config config = GSON.fromJson(reader, Config.class);
-            return (config == null ? new Config() : config).sanitize();
+            Config sanitized = (config == null ? new Config() : config).sanitize();
+            cachedConfig = sanitized.copy();
+            cachedLastModified = CONFIG_FILE.lastModified();
+            return sanitized;
         } catch (IOException | RuntimeException exception) {
             EasyAutoCyclerMod.LOGGER.error("Failed to load client configuration", exception);
             return new Config().sanitize();
@@ -81,6 +104,8 @@ public final class ClientConfig {
         if (parent != null) parent.mkdirs();
         try (FileWriter writer = new FileWriter(CONFIG_FILE)) {
             GSON.toJson(config, writer);
+            cachedConfig = config.copy();
+            cachedLastModified = CONFIG_FILE.lastModified();
         } catch (IOException exception) {
             EasyAutoCyclerMod.LOGGER.error("Failed to create client configuration", exception);
         }

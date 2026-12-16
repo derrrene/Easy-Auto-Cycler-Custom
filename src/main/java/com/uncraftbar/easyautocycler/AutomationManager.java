@@ -12,6 +12,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -21,6 +22,7 @@ import net.minecraft.world.entity.npc.VillagerProfession;
 import net.minecraft.world.entity.npc.VillagerType;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MerchantMenu;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantment;
@@ -84,6 +86,7 @@ public class AutomationManager {
     private final Map<String, Boolean> matchAnyByProfession = new LinkedHashMap<>();
     private String activeProfessionKey = "minecraft:librarian";
     private FilterEntry lastMatchedFilter = null;
+    private boolean filtersReconciled = false;
 
     // Mod integration handlers
     private static boolean initialized = false;
@@ -274,7 +277,11 @@ public class AutomationManager {
      * legacy flat config into librarian) into the profession that actually offers the trade.
      */
     public boolean reconcileMismatchedProfessionFilters(@Nullable Level level) {
-        if (level == null || filtersByProfession.isEmpty()) return false;
+        if (filtersReconciled || level == null) return false;
+        if (filtersByProfession.isEmpty()) {
+            filtersReconciled = true;
+            return false;
+        }
 
         Map<String, List<PossibleTradeEntry>> tradesCache = new LinkedHashMap<>();
         boolean changed = false;
@@ -312,6 +319,7 @@ public class AutomationManager {
             filtersByProfession.entrySet().removeIf(e -> e.getValue() == null || e.getValue().isEmpty());
             saveFiltersToConfig();
         }
+        filtersReconciled = true;
         return changed;
     }
 
@@ -570,6 +578,11 @@ public class AutomationManager {
         }
         
         MerchantScreen merchantScreen = (MerchantScreen) currentScreen;
+        if (!merchantScreen.getMenu().getOffers().isEmpty() && !canCycle(merchantScreen.getMenu())) {
+            this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.error.cannot_cycle"));
+            EasyAutoCyclerMod.LOGGER.debug("Cannot start cycling: villager trades are locked or cannot cycle");
+            return;
+        }
         reconcileMismatchedProfessionFilters(Minecraft.getInstance().level);
         VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(merchantScreen);
         this.activeProfessionKey = ctx.professionKey();
@@ -682,6 +695,13 @@ public class AutomationManager {
             }
         }
 
+        if (currentCycles > 0 && !waitingForOfferUpdate && delayCountdownTicks == 0 && !canCycle(screen.getMenu())) {
+            this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.stopped.locked"));
+            playStopSound();
+            stop("Villager trades locked");
+            return;
+        }
+
         // Normally the merchant-offers packet drives the loop. This tick path
         // handles configured delay countdowns and retries if canCycle was temporarily false.
         evaluateAndMaybeCycle(screen);
@@ -731,11 +751,14 @@ public class AutomationManager {
     private boolean matchesAnyConfiguredTarget(MerchantOffers offers) {
         // Check for trades using the active profession's filters first
         List<FilterEntry> activeFilters = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
-        List<FilterEntry> enabledFilters = activeFilters.stream()
-            .filter(FilterEntry::isEnabled)
-            .collect(Collectors.toList());
-            
-        if (!enabledFilters.isEmpty() && checkTradesWithFilters(offers)) {
+        List<FilterEntry> enabledFilters = new ArrayList<>(activeFilters.size());
+        for (FilterEntry entry : activeFilters) {
+            if (entry.isEnabled()) {
+                enabledFilters.add(entry);
+            }
+        }
+
+        if (!enabledFilters.isEmpty() && checkTradesWithFilters(offers, enabledFilters)) {
             Component message = Component.empty()
                 .append(Component.literal("§aTarget trade found: "))
                 .append(this.lastMatchedFilter.getDisplayName());
@@ -768,7 +791,12 @@ public class AutomationManager {
     private void sendNextCycleIfReady(MerchantScreen screen) {
         if (!isRunning.get() || waitingForOfferUpdate) return;
         MerchantMenu menu = screen.getMenu();
-        if (canCycle(menu)) {
+        boolean useEV = initialized && easyVillagersLoaded && easyVillagersHandler != null
+            && ((EasyVillagersHandler) easyVillagersHandler).canCycle(menu);
+        boolean useTC = initialized && !useEV && tradeCyclingLoaded && tradeCyclingHandler != null
+            && ((TradeCyclingHandler) tradeCyclingHandler).canCycle(menu);
+
+        if (useEV || useTC) {
             // Set the in-flight flag first so an extremely fast integrated-server
             // response cannot be mistaken for an unsolicited offers update.
             waitingForOfferUpdate = true;
@@ -776,14 +804,9 @@ public class AutomationManager {
             currentCycles++;
             EasyAutoCyclerMod.LOGGER.trace("Sending cycle trades packet (Cycle {})", currentCycles);
 
-            boolean sent = false;
-            if (easyVillagersLoaded && easyVillagersHandler != null
-                    && ((EasyVillagersHandler) easyVillagersHandler).canCycle(menu)) {
-                sent = ((EasyVillagersHandler) easyVillagersHandler).sendCyclePacket();
-            } else if (tradeCyclingLoaded && tradeCyclingHandler != null
-                    && ((TradeCyclingHandler) tradeCyclingHandler).canCycle(menu)) {
-                sent = ((TradeCyclingHandler) tradeCyclingHandler).sendCyclePacket();
-            }
+            boolean sent = useEV
+                ? ((EasyVillagersHandler) easyVillagersHandler).sendCyclePacket()
+                : ((TradeCyclingHandler) tradeCyclingHandler).sendCyclePacket();
 
             if (!sent) {
                 waitingForOfferUpdate = false;
@@ -879,8 +902,7 @@ public class AutomationManager {
             ItemStack resultStack = offer.getResult();
             
             // Check if the item ID matches the target
-            ResourceLocation itemIdInStack = Minecraft.getInstance().level.registryAccess()
-                .registryOrThrow(Registries.ITEM).getKey(resultStack.getItem());
+            ResourceLocation itemIdInStack = BuiltInRegistries.ITEM.getKey(resultStack.getItem());
             if (!itemIdInStack.equals(targetItemId)) continue;
             
             if (offer.isOutOfStock()) continue;
@@ -937,18 +959,11 @@ public class AutomationManager {
     /**
      * Check trades using the new filter system
      */
-    private boolean checkTradesWithFilters(MerchantOffers offers) {
-        List<FilterEntry> activeFilters = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
-        if (activeFilters.isEmpty()) return false;
-        
-        List<FilterEntry> enabledFilters = activeFilters.stream()
-            .filter(FilterEntry::isEnabled)
-            .collect(Collectors.toList());
-            
+    private boolean checkTradesWithFilters(MerchantOffers offers, List<FilterEntry> enabledFilters) {
         if (enabledFilters.isEmpty()) return false;
-        
+
         this.lastMatchedFilter = null;
-        
+
         if (isMatchAny(activeProfessionKey)) {
             // OR mode: any filter match is sufficient
             for (FilterEntry filter : enabledFilters) {
@@ -970,28 +985,38 @@ public class AutomationManager {
             return true;
         }
     }
-    
+
     /**
      * Check trades against a single filter
      */
     private boolean checkTradeWithFilter(MerchantOffers offers, FilterEntry filter) {
+        Item customPaymentItem = null;
+        if (!filter.isAnyPaymentItem() && filter.getPaymentItemId() != null) {
+            customPaymentItem = BuiltInRegistries.ITEM.getOptional(filter.getPaymentItemId()).orElse(null);
+            if (customPaymentItem == null) {
+                return false;
+            }
+        }
+        ResourceLocation targetItemId = filter.getItemId();
+        ResourceLocation targetEnchId = filter.getEnchantmentId();
+
         for (MerchantOffer offer : offers) {
             if (offer.isOutOfStock()) continue;
-            
+
             ItemStack resultStack = offer.getResult();
-            
+
             // Check price condition first
             ItemStack costA = offer.getCostA();
             ItemStack costB = offer.getCostB();
-            
+
             boolean priceMatches = false;
-            
+
             // Determine what payment item we're looking for
             if (filter.isAnyPaymentItem()) {
                 if (!costA.isEmpty() && costA.getCount() <= filter.getMaxPrice()) {
                     priceMatches = true;
                 }
-            } else if (filter.getPaymentItemId() == null) {
+            } else if (customPaymentItem == null) {
                 // Default to emerald payments
                 if (costA.is(Items.EMERALD) && costA.getCount() <= filter.getMaxPrice()) {
                     priceMatches = true;
@@ -1000,91 +1025,70 @@ public class AutomationManager {
                 }
             } else {
                 // Custom payment item specified
-                ResourceLocation paymentItemId = filter.getPaymentItemId();
-                net.minecraft.world.item.Item paymentItem = Minecraft.getInstance().level.registryAccess()
-                    .registryOrThrow(Registries.ITEM)
-                    .getOptional(paymentItemId)
-                    .orElse(null);
-                
-                if (paymentItem != null) {
-                    if (costA.is(paymentItem) && costA.getCount() <= filter.getMaxPrice()) {
-                        priceMatches = true;
-                    } else if (costB.is(paymentItem) && costB.getCount() <= filter.getMaxPrice()) {
-                        priceMatches = true;
-                    }
+                if (costA.is(customPaymentItem) && costA.getCount() <= filter.getMaxPrice()) {
+                    priceMatches = true;
+                } else if (costB.is(customPaymentItem) && costB.getCount() <= filter.getMaxPrice()) {
+                    priceMatches = true;
                 }
             }
-            
+
             if (!priceMatches) continue;
-            
+
             // Check item id condition if specified
-            if (filter.getItemId() != null) {
-                ResourceLocation itemIdInStack = Minecraft.getInstance().level.registryAccess()
-                    .registryOrThrow(Registries.ITEM).getKey(resultStack.getItem());
-                
-                if (!itemIdInStack.equals(filter.getItemId())) {
+            if (targetItemId != null) {
+                ResourceLocation itemIdInStack = BuiltInRegistries.ITEM.getKey(resultStack.getItem());
+                if (!itemIdInStack.equals(targetItemId)) {
                     continue; // Item doesn't match
                 }
-                
+
                 // Check count condition
                 if (resultStack.getCount() < filter.getMinCount()) {
                     continue;
                 }
             }
-            
+
             // Check enchantment condition if specified
-            if (filter.getEnchantmentId() != null) {
-                Enchantment targetEnchant = Minecraft.getInstance().level.registryAccess()
-                    .registryOrThrow(Registries.ENCHANTMENT)
-                    .getOptional(filter.getEnchantmentId())
-                    .orElse(null);
-                
-                if (targetEnchant == null) continue; // Invalid enchantment ID
-                
+            if (targetEnchId != null) {
                 boolean foundEnchantment = false;
-                
+
                 // Check for stored enchantments (books)
                 if (resultStack.is(Items.ENCHANTED_BOOK)) {
                     ItemEnchantments storedEnchantments = resultStack.get(DataComponents.STORED_ENCHANTMENTS);
                     if (storedEnchantments != null && !storedEnchantments.isEmpty()) {
                         for (Holder<Enchantment> enchHolder : storedEnchantments.keySet()) {
-                            Enchantment ench = enchHolder.value();
-                            int level = storedEnchantments.getLevel(enchHolder);
-                            
-                            if (ench.equals(targetEnchant) && level >= filter.getEnchantmentLevel()) {
+                            if (enchHolder.is(targetEnchId) && storedEnchantments.getLevel(enchHolder) >= filter.getEnchantmentLevel()) {
                                 foundEnchantment = true;
                                 break;
                             }
                         }
                     }
                 }
-                
+
                 // Check for regular enchantments (tools, armor, etc.)
-                ItemEnchantments enchantments = resultStack.get(DataComponents.ENCHANTMENTS);
-                if (enchantments != null && !enchantments.isEmpty()) {
-                    for (Holder<Enchantment> enchHolder : enchantments.keySet()) {
-                        Enchantment ench = enchHolder.value();
-                        int level = enchantments.getLevel(enchHolder);
-                        
-                        if (ench.equals(targetEnchant) && level >= filter.getEnchantmentLevel()) {
-                            foundEnchantment = true;
-                            break;
+                if (!foundEnchantment) {
+                    ItemEnchantments enchantments = resultStack.get(DataComponents.ENCHANTMENTS);
+                    if (enchantments != null && !enchantments.isEmpty()) {
+                        for (Holder<Enchantment> enchHolder : enchantments.keySet()) {
+                            if (enchHolder.is(targetEnchId) && enchantments.getLevel(enchHolder) >= filter.getEnchantmentLevel()) {
+                                foundEnchantment = true;
+                                break;
+                            }
                         }
                     }
                 }
-                
+
                 if (!foundEnchantment) {
                     continue; // Enchantment condition not met
                 }
             }
-            
+
             // If we get here, all conditions are met
             return true;
         }
-        
+
         return false;
     }
-    
+
     /**
      * Load per-profession filter profiles from configuration file
      */
@@ -1092,6 +1096,7 @@ public class AutomationManager {
         FilterConfig.Config config = FilterConfig.loadFilters();
         this.filtersByProfession.clear();
         this.matchAnyByProfession.clear();
+        this.filtersReconciled = false;
         if (config.professionProfiles != null) {
             for (Map.Entry<String, FilterConfig.ProfessionProfile> e : config.professionProfiles.entrySet()) {
                 String key = normalizeProfessionKey(e.getKey());

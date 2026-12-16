@@ -22,6 +22,14 @@ public class ClientEventHandler {
     private static final ResourceLocation PLAY_BUTTON_NORMAL_RL = ResourceLocation.fromNamespaceAndPath(EasyAutoCyclerMod.MODID, "gui/play_button.png");
     private static final ResourceLocation PLAY_BUTTON_HOVER_RL = ResourceLocation.fromNamespaceAndPath(EasyAutoCyclerMod.MODID, "gui/play_button_highlighted.png"); // Use NORMAL if no hover
 
+    private int lastCycles = -1;
+    private int lastMaxCycles = -1;
+    private int lastQuitSec = -1;
+    private int lastDisplayedSec = -1;
+    private int lastDelayTicks = -1;
+    private String cachedHudText = "";
+    private int cachedHudWidth = 0;
+
 
     @SubscribeEvent
     public void onScreenInitPost(ScreenEvent.Init.Post event) {
@@ -95,40 +103,58 @@ public class ClientEventHandler {
         int topPos = (merchantScreen.height - 166) / 2;
 
         AutomationManager mgr = AutomationManager.INSTANCE;
-        StringBuilder sb = new StringBuilder("Cycling: ");
-        sb.append(mgr.getCurrentCycles());
-        if (mgr.getMaxCycles() > 0) {
-            sb.append('/').append(mgr.getMaxCycles());
-        }
-        sb.append("  |  ");
-        if (mgr.getQuitAfterSeconds() > 0) {
-            sb.append("Quit in ").append(mgr.getRemainingSeconds()).append("s");
-        } else {
-            sb.append(mgr.getElapsedSeconds()).append("s");
-        }
-        sb.append("  |  ");
-        sb.append(mgr.getCycleDelayTicks() <= 0 ? "Max speed" : mgr.getCycleDelayTicks() + "t delay");
+        int cycles = mgr.getCurrentCycles();
+        int maxCycles = mgr.getMaxCycles();
+        int quitSec = mgr.getQuitAfterSeconds();
+        int displayedSec = quitSec > 0 ? mgr.getRemainingSeconds() : mgr.getElapsedSeconds();
+        int delayTicks = mgr.getCycleDelayTicks();
 
-        String text = sb.toString();
-        int textW = mc.font.width(text);
-        int boxW = textW + 12;
+        if (cycles != lastCycles || maxCycles != lastMaxCycles || quitSec != lastQuitSec
+                || displayedSec != lastDisplayedSec || delayTicks != lastDelayTicks) {
+            lastCycles = cycles;
+            lastMaxCycles = maxCycles;
+            lastQuitSec = quitSec;
+            lastDisplayedSec = displayedSec;
+            lastDelayTicks = delayTicks;
+
+            StringBuilder sb = new StringBuilder("Cycling: ");
+            sb.append(cycles);
+            if (maxCycles > 0) {
+                sb.append('/').append(maxCycles);
+            }
+            sb.append("  |  ");
+            if (quitSec > 0) {
+                sb.append("Quit in ").append(displayedSec).append("s");
+            } else {
+                sb.append(displayedSec).append("s");
+            }
+            sb.append("  |  ");
+            sb.append(delayTicks <= 0 ? "Max speed" : delayTicks + "t delay");
+
+            cachedHudText = sb.toString();
+            cachedHudWidth = mc.font.width(cachedHudText);
+        }
+
+        int boxW = cachedHudWidth + 12;
         int boxX = leftPos + (276 - boxW) / 2;
         int boxY = Math.max(4, topPos - 18);
 
         GuiGraphics graphics = event.getGuiGraphics();
         graphics.fill(boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.PANEL);
         GuiTheme.outline(graphics, boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.ACCENT);
-        graphics.drawString(mc.font, text, boxX + 6, boxY + 3, GuiTheme.TEXT, false);
+        graphics.drawString(mc.font, cachedHudText, boxX + 6, boxY + 3, GuiTheme.TEXT, false);
     }
     private static class CycleAwareImageButton extends CustomImageButton {
         private final MerchantScreen merchantScreen;
         private boolean cycleAvailable;
+        private long lastRefreshMs = 0L;
 
         CycleAwareImageButton(MerchantScreen merchantScreen, int x, int y, int width, int height,
                               ResourceLocation textureNormal, ResourceLocation textureHover,
                               Component tooltip, OnPress onPress) {
             super(x, y, width, height, textureNormal, textureHover, tooltip, onPress);
             this.merchantScreen = merchantScreen;
+            refreshCycleAvailability();
         }
 
         private void refreshCycleAvailability() {
@@ -136,11 +162,14 @@ public class ClientEventHandler {
             // which would permanently prevent a temporarily unavailable button from recovering.
             this.cycleAvailable = AutomationManager.INSTANCE.canCycle(this.merchantScreen.getMenu());
             this.active = this.cycleAvailable;
+            this.lastRefreshMs = System.currentTimeMillis();
         }
 
         @Override
         public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
-            refreshCycleAvailability();
+            if (System.currentTimeMillis() - this.lastRefreshMs >= 100L) {
+                refreshCycleAvailability();
+            }
             if (this.cycleAvailable) {
                 super.renderWidget(guiGraphics, mouseX, mouseY, partialTicks);
             }

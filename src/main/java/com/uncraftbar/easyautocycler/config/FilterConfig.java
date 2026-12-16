@@ -2,10 +2,6 @@ package com.uncraftbar.easyautocycler.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.uncraftbar.easyautocycler.EasyAutoCyclerMod;
 import com.uncraftbar.easyautocycler.filter.FilterEntry;
 import net.minecraft.resources.ResourceLocation;
@@ -103,7 +99,8 @@ public class FilterConfig {
             }
 
             File configFile = new File(CONFIG_FILE);
-            configFile.getParentFile().mkdirs();
+            File parent = configFile.getParentFile();
+            if (parent != null) parent.mkdirs();
 
             try (FileWriter writer = new FileWriter(configFile)) {
                 GSON.toJson(config, writer);
@@ -152,7 +149,7 @@ public class FilterConfig {
             EasyAutoCyclerMod.LOGGER.info("Loaded {} profession filter profile(s)", config.professionProfiles.size());
             return config;
 
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             EasyAutoCyclerMod.LOGGER.error("Failed to load filter configuration", e);
             return new Config();
         }
@@ -165,12 +162,13 @@ public class FilterConfig {
         List<FilterEntry> filters = new ArrayList<>();
         
         for (FilterData data : filterData) {
+            if (data == null) continue;
             FilterEntry filter = new FilterEntry();
             filter.setEnabled(data.enabled);
-            filter.setMinCount(data.minCount);
-            filter.setEnchantmentLevel(data.enchantmentLevel);
+            filter.setMinCount(Math.max(1, data.minCount));
+            filter.setEnchantmentLevel(Math.max(1, data.enchantmentLevel));
             filter.setAnyPaymentItem(data.anyPaymentItem);
-            filter.setMaxPrice(data.maxPrice);
+            filter.setMaxPrice(Math.max(1, Math.min(64, data.maxPrice)));
             
             if (data.itemId != null && !data.itemId.isEmpty()) {
                 try {

@@ -31,7 +31,19 @@ public class ScrollableContainer extends AbstractWidget {
      */
     public void addWidget(AbstractWidget widget) {
         widgets.add(widget);
-        updateContentHeight();
+        int widgetBottom = widget.getY() - this.getY() + widget.getHeight();
+        if (widgetBottom > contentHeight) {
+            contentHeight = widgetBottom;
+        }
+    }
+
+    public int getScrollOffset() {
+        return scrollOffset;
+    }
+
+    public void setScrollOffset(int offset) {
+        int maxScroll = Math.max(0, contentHeight - height);
+        this.scrollOffset = Math.max(0, Math.min(maxScroll, offset));
     }
 
     /**
@@ -43,22 +55,13 @@ public class ScrollableContainer extends AbstractWidget {
         contentHeight = 0;
     }
 
-    /**
-     * Updates the total height of content in this container
-     */
-    private void updateContentHeight() {
-        contentHeight = 0;
-        for (AbstractWidget widget : widgets) {
-            int widgetBottom = widget.getY() - this.getY() + widget.getHeight();
-            if (widgetBottom > contentHeight) {
-                contentHeight = widgetBottom;
-            }
-        }
-    }
-
     @Override
     public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         if (this.visible) {
+            boolean mouseInside = isMouseOver(mouseX, mouseY);
+            int childMouseX = mouseInside ? mouseX : Integer.MIN_VALUE;
+            int childMouseY = mouseInside ? mouseY + scrollOffset : Integer.MIN_VALUE;
+
             // Set up scissor to clip widgets that are outside the visible area
             guiGraphics.enableScissor(
                 getX(), 
@@ -74,8 +77,8 @@ public class ScrollableContainer extends AbstractWidget {
                     guiGraphics.pose().pushPose();
                     guiGraphics.pose().translate(0, -scrollOffset, 0);
                     
-                    // Render widget with adjusted mouse coordinates
-                    widget.render(guiGraphics, mouseX, mouseY + scrollOffset, partialTick);
+                    // Render widget with adjusted mouse coordinates (or suppressed if pointer is outside viewport)
+                    widget.render(guiGraphics, childMouseX, childMouseY, partialTick);
                     
                     guiGraphics.pose().popPose();
                 }
@@ -114,7 +117,7 @@ public class ScrollableContainer extends AbstractWidget {
     
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (this.isHovered) {
+        if (isMouseOver(mouseX, mouseY)) {
             if (contentHeight > height) {
                 scrollOffset = Math.max(0, Math.min(contentHeight - height, 
                     scrollOffset - (int)(scrollY * SCROLL_STEP)));
@@ -127,9 +130,11 @@ public class ScrollableContainer extends AbstractWidget {
     
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (this.isHovered) {
+        if (isMouseOver(mouseX, mouseY)) {
             // Check for scrollbar interaction
             if (contentHeight > height && mouseX >= getX() + width - scrollBarWidth && mouseX <= getX() + width) {
+                float scrollPercent = (float)(mouseY - getY()) / Math.max(1, height);
+                setScrollOffset((int)((contentHeight - height) * scrollPercent));
                 isDraggingScrollbar = true;
                 return true;
             }

@@ -9,9 +9,9 @@
 </div>
 
 > [!IMPORTANT]
-> **AI-Generated / AI-Made Disclaimer:** All modifications in this fork (`3.1.3-custom.5` and earlier `custom` builds) were created with AI assistance based on Uncraftbar's open-source, MIT-licensed [Easy-Auto-Cycler](https://github.com/Uncraftbar/Easy-Auto-Cycler). This fork is an independent community modification and is not affiliated with, maintained by, or endorsed by Uncraftbar.
+> **AI-Generated / AI-Made Disclaimer:** All modifications in this fork (`3.1.3-custom.7` and earlier `custom` builds) were created with AI assistance based on Uncraftbar's open-source, MIT-licensed [Easy-Auto-Cycler](https://github.com/Uncraftbar/Easy-Auto-Cycler). This fork is an independent community modification and is not affiliated with, maintained by, or endorsed by Uncraftbar.
 
-## What's Added in This Custom Build (`3.1.3-custom.5`)
+## What's Added in This Custom Build (`3.1.3-custom.7`)
 
 - **Possible Trades & Lowest Prices Tab (No Cycling Required):** Built directly into **Configure Auto Cycler** as a second tab (or press <kbd>V</kbd> to jump straight to it). Inspects all possible trades across levels 1–5 for any vanilla or modded villager profession (plus Wandering Traders and Easy Villagers trader blocks) without rolling the villager in-world, showing exact/probed emerald price ranges and highlighting the lowest possible price.
   - **Random Enchants on Tools, Weapons & Armor:** Hover any enchanted tool, weapon, or armor trade in **Possible Trades** to see all rollable random enchantments, achievable level ranges, and minimum emerald costs (and search directly by enchantment name like `fortune` or `protection`).
@@ -25,6 +25,10 @@
 - **JEI Overlay & Drag-and-Drop Integration (Optional):** When JEI is installed, the **Configure Auto Cycler** and **Edit Filter** screens reserve space so JEI renders on the right side, and you can drag-and-drop items or enchanted books directly from JEI into the filter editor inputs.
 - **All Villager Types & Dual Mod Support:** Supports all professions, buy/sell emerald trades (including an **Any Payment Item** option), and automatically falls back between **Easy Villagers** and **Trade Cycling**.
 - **Configurable Cycling Speed, Quit Timer & Max Cycles:** Set **`Delay (ticks)`** (`0` = max speed), **`Quit (sec, 0=off)`**, and **`Max Cycles (0=off)`** inside **Configure Auto Cycler** (saved in `config/easyautocycler-client.json`), with a live status bar on the trading screen while running.
+- **UI Rendering & Performance Improvements (`3.1.3-custom.6` – `3.1.3-custom.7`):**
+  - Renders JEI cleanly beside the config & filter editor panels without an overlay film dimming JEI.
+  - Session-cached villager trade analysis, fast-pathed deterministic trade probing, precomputed random-enchant lookup tables, mtime-cached config reads, and cached GUI/HUD rendering to eliminate per-frame allocations.
+  - Guards against cycling locked villagers, prevents `Y`/`V` keybinds from firing while typing in JEI search, fixes stale villager context matching, preserves drafts on window resize, clips long labels/banners, and fixes upward-opening dropdown clicks and scroll clipping.
 
 ---
 

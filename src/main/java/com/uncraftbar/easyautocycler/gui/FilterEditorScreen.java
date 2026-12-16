@@ -16,9 +16,11 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -61,12 +63,19 @@ public class FilterEditorScreen extends Screen {
     private int warningColor = GuiTheme.MUTED;
     private int warningY = 0;
 
-    private String initialEnchantmentId = "";
-    private String initialEnchantmentLevel = "1";
-    private String initialItemId = "";
-    private String initialMinCount = "1";
-    private String initialPaymentItem = "";
-    private String initialMaxPrice = "64";
+    private final String initialEnchantmentId;
+    private final String initialEnchantmentLevel;
+    private final String initialItemId;
+    private final String initialMinCount;
+    private final String initialPaymentItem;
+    private final String initialMaxPrice;
+
+    private String draftEnchantmentId;
+    private String draftEnchantmentLevel;
+    private String draftItemId;
+    private String draftMinCount;
+    private String draftPaymentItem;
+    private String draftMaxPrice;
 
     private List<String> enchantmentSuggestions = List.of();
     private List<String> itemSuggestions = List.of();
@@ -92,6 +101,22 @@ public class FilterEditorScreen extends Screen {
         this.showEnchantmentFields = this.professionTrades.isEmpty()
             || VillagerTradeAnalyzer.professionSupportsEnchantments(this.professionTrades)
             || filter.getEnchantmentId() != null;
+
+        this.initialEnchantmentId = idString(filter.getEnchantmentId());
+        this.initialEnchantmentLevel = String.valueOf(filter.getEnchantmentLevel());
+        this.initialItemId = idString(filter.getItemId());
+        this.initialMinCount = String.valueOf(filter.getMinCount());
+        this.initialPaymentItem = idString(filter.getPaymentItemId());
+        this.initialMaxPrice = String.valueOf(filter.getMaxPrice());
+        this.initialAnyPayment = filter.isAnyPaymentItem();
+
+        this.draftEnchantmentId = initialEnchantmentId;
+        this.draftEnchantmentLevel = initialEnchantmentLevel;
+        this.draftItemId = initialItemId;
+        this.draftMinCount = initialMinCount;
+        this.draftPaymentItem = initialPaymentItem;
+        this.draftMaxPrice = initialMaxPrice;
+        this.anyPayment = initialAnyPayment;
     }
 
     @Override
@@ -113,10 +138,16 @@ public class FilterEditorScreen extends Screen {
         if (showEnchantmentFields) {
             enchantmentIdInput = suggesting(left, firstY, columnWidth,
                 Component.translatable("gui.easyautocycler.filter.enchantment_id"), enchantmentSuggestions,
-                idString(filter.getEnchantmentId()), v -> updatePriceWarning());
+                draftEnchantmentId, v -> {
+                    draftEnchantmentId = v;
+                    updatePriceWarning();
+                });
             enchantmentLevelInput = edit(right, firstY, columnWidth,
                 Component.translatable("gui.easyautocycler.filter.enchantment_level"),
-                String.valueOf(filter.getEnchantmentLevel()));
+                draftEnchantmentLevel, v -> {
+                    draftEnchantmentLevel = v;
+                    updatePriceWarning();
+                });
             row++;
         } else {
             enchantmentIdInput = null;
@@ -125,26 +156,36 @@ public class FilterEditorScreen extends Screen {
 
         int itemY = firstY + fieldStep * row;
         itemIdInput = suggesting(left, itemY, columnWidth,
-            Component.translatable("gui.easyautocycler.filter.item_id"), itemSuggestions, idString(filter.getItemId()),
+            Component.translatable("gui.easyautocycler.filter.item_id"), itemSuggestions, draftItemId,
             v -> {
+                draftItemId = v;
                 refreshItemScopedEnchantments();
                 updatePriceWarning();
             });
         minCountInput = edit(right, itemY, columnWidth,
-            Component.translatable("gui.easyautocycler.filter.min_count"), String.valueOf(filter.getMinCount()));
+            Component.translatable("gui.easyautocycler.filter.min_count"), draftMinCount,
+            v -> {
+                draftMinCount = v;
+                updatePriceWarning();
+            });
         row++;
 
         int payY = firstY + fieldStep * row;
         paymentItemInput = suggesting(left, payY, columnWidth,
             Component.translatable("gui.easyautocycler.filter.payment_item_short"), paymentSuggestions,
-            idString(filter.getPaymentItemId()), v -> updatePriceWarning());
+            draftPaymentItem, v -> {
+                draftPaymentItem = v;
+                updatePriceWarning();
+            });
         maxPriceInput = edit(right, payY, columnWidth,
-            Component.translatable("gui.easyautocycler.filter.max_price"), String.valueOf(filter.getMaxPrice()));
+            Component.translatable("gui.easyautocycler.filter.max_price"), draftMaxPrice,
+            v -> {
+                draftMaxPrice = v;
+                updatePriceWarning();
+            });
         paymentItemInput.setTooltip(Tooltip.create(
             Component.translatable("gui.easyautocycler.filter.payment_item.tooltip")));
 
-        this.anyPayment = filter.isAnyPaymentItem();
-        this.initialAnyPayment = this.anyPayment;
         int anyPayY = payY + FIELD_HEIGHT + 6;
         anyPaymentButton = CycleButton.<Boolean>builder(val -> Component.translatable(
                 val ? "gui.easyautocycler.filter.any_payment_on" : "gui.easyautocycler.filter.any_payment_off"))
@@ -164,13 +205,6 @@ public class FilterEditorScreen extends Screen {
 
         warningY = anyPayY + GuiTheme.CONTROL_HEIGHT + 5;
 
-        initialEnchantmentId = enchantmentIdInput != null ? enchantmentIdInput.getValue() : "";
-        initialEnchantmentLevel = enchantmentLevelInput != null ? enchantmentLevelInput.getValue() : "1";
-        initialItemId = itemIdInput.getValue();
-        initialMinCount = minCountInput.getValue();
-        initialPaymentItem = paymentItemInput.getValue();
-        initialMaxPrice = maxPriceInput.getValue();
-
         int footerY = panel.bottom() - FOOTER_HEIGHT + 6;
         int buttonWidth = (panel.innerWidth() - gap) / 2;
         addRenderableWidget(Button.builder(Component.translatable("gui.easyautocycler.filter.save"), button -> saveFilter())
@@ -185,7 +219,7 @@ public class FilterEditorScreen extends Screen {
     private SuggestingEditBox suggesting(
         int x, int y, int width, Component label, List<String> suggestions, String value, Consumer<String> onChange
     ) {
-        SuggestingEditBox input = new SuggestingEditBox(font, x, y, width, FIELD_HEIGHT, label, suggestions, onChange);
+        SuggestingEditBox input = new SuggestingEditBox(font, x, y, width, FIELD_HEIGHT, label, suggestions, null);
         input.setOnChangeListener(onChange);
         input.setMaxLength(256);
         input.setValue(value);
@@ -193,10 +227,10 @@ public class FilterEditorScreen extends Screen {
         return input;
     }
 
-    private EditBox edit(int x, int y, int width, Component label, String value) {
+    private EditBox edit(int x, int y, int width, Component label, String value, Consumer<String> onChange) {
         EditBox input = new EditBox(font, x, y, width, FIELD_HEIGHT, label);
         input.setValue(value);
-        input.setResponder(v -> updatePriceWarning());
+        input.setResponder(onChange);
         addRenderableWidget(input);
         return input;
     }
@@ -427,11 +461,15 @@ public class FilterEditorScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(graphics, mouseX, mouseY, partialTick);
-        GuiTheme.panel(graphics, panel.x(), panel.y(), panel.right(), panel.bottom());
-        graphics.flush();
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.renderBackground(graphics, mouseX, mouseY, partialTick);
+        if (panel != null) {
+            GuiTheme.panel(graphics, panel.x(), panel.y(), panel.right(), panel.bottom());
+        }
+    }
 
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.render(graphics, mouseX, mouseY, partialTick);
 
         boolean dirty = hasUnsavedChanges();
@@ -449,7 +487,9 @@ public class FilterEditorScreen extends Screen {
             : !professionTrades.isEmpty()
                 ? Component.translatable("gui.easyautocycler.filter.subtitle_profession", professionName != null ? professionName : "Villager")
                 : Component.translatable("gui.easyautocycler.filter.subtitle");
-        graphics.drawString(font, subtitle, panel.innerLeft(), panel.y() + 22,
+        FormattedCharSequence clippedSubtitle = Language.getInstance().getVisualOrder(
+            font.substrByWidth(subtitle, panel.innerWidth()));
+        graphics.drawString(font, clippedSubtitle, panel.innerLeft(), panel.y() + 22,
             !statusText.getString().isEmpty() ? GuiTheme.DANGER : dirty ? GuiTheme.WARNING : GuiTheme.MUTED, false);
 
         if (enchantmentIdInput != null && enchantmentLevelInput != null) {
@@ -567,6 +607,22 @@ public class FilterEditorScreen extends Screen {
             }
         }
         return false;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0) {
+            if (enchantmentIdInput != null && enchantmentIdInput.isPointInDropdown(mouseX, mouseY)) {
+                return enchantmentIdInput.mouseClicked(mouseX, mouseY, button);
+            }
+            if (itemIdInput != null && itemIdInput.isPointInDropdown(mouseX, mouseY)) {
+                return itemIdInput.mouseClicked(mouseX, mouseY, button);
+            }
+            if (paymentItemInput != null && paymentItemInput.isPointInDropdown(mouseX, mouseY)) {
+                return paymentItemInput.mouseClicked(mouseX, mouseY, button);
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override

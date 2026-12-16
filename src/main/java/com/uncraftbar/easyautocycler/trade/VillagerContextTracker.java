@@ -19,8 +19,12 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Tracks the most recently interacted villager (entity or Easy Villagers trader block)
@@ -29,6 +33,7 @@ import java.util.Locale;
 public final class VillagerContextTracker {
     public static final VillagerContextTracker INSTANCE = new VillagerContextTracker();
     private static final long CONTEXT_TTL_MS = 15_000L;
+    private static final Map<Class<?>, Optional<Method>> BLOCK_ENTITY_METHOD_CACHE = new HashMap<>();
 
     @Nullable private VillagerProfession lastProfession;
     private VillagerType lastVillagerType = VillagerType.PLAINS;
@@ -74,16 +79,28 @@ public final class VillagerContextTracker {
         if (!className.startsWith("de.maxhenkel.easyvillagers.")) return;
 
         try {
-            Method getVillager = be.getClass().getMethod("getVillagerEntity");
-            Object result = getVillager.invoke(be);
-            if (result instanceof Villager villager) {
-                recordVillagerData(villager.getVillagerData());
+            Optional<Method> getVillagerOpt = BLOCK_ENTITY_METHOD_CACHE.computeIfAbsent(be.getClass(), cls -> {
+                try {
+                    return Optional.of(cls.getMethod("getVillagerEntity"));
+                } catch (NoSuchMethodException ignored) {
+                    return Optional.empty();
+                }
+            });
+            if (getVillagerOpt.isPresent()) {
+                Object result = getVillagerOpt.get().invoke(be);
+                if (result instanceof Villager villager) {
+                    recordVillagerData(villager.getVillagerData());
+                }
             }
-        } catch (NoSuchMethodException ignored) {
-            // Not a villager-holding block entity
         } catch (Exception e) {
             EasyAutoCyclerMod.LOGGER.debug("Could not read Easy Villagers block entity villager data", e);
         }
+    }
+
+    @SubscribeEvent
+    public void onLoggingIn(ClientPlayerNetworkEvent.LoggingIn event) {
+        clear();
+        VillagerTradeAnalyzer.clearCache();
     }
 
     @SubscribeEvent
@@ -111,31 +128,22 @@ public final class VillagerContextTracker {
 
     public VillagerContext resolveForScreen(@Nullable MerchantScreen screen) {
         int menuLevel = screen != null ? Math.max(1, screen.getMenu().getTraderLevel()) : 1;
+        VillagerContext titleMatch = screen != null ? matchScreenTitle(screen, menuLevel) : null;
         long age = System.currentTimeMillis() - lastInteractionMs;
 
         if (age <= CONTEXT_TTL_MS && (lastWanderingTrader || (lastProfession != null && lastProfession != VillagerProfession.NONE))) {
-            int resolvedLevel = screen != null ? menuLevel : lastLevel;
-            String label = formatProfessionName(lastProfession, lastWanderingTrader);
-            return new VillagerContext(lastProfession, lastVillagerType, resolvedLevel, lastWanderingTrader, label);
+            boolean agreesWithTitle = titleMatch == null
+                || (titleMatch.wanderingTrader() == lastWanderingTrader
+                    && Objects.equals(titleMatch.profession(), lastProfession));
+            if (agreesWithTitle) {
+                int resolvedLevel = screen != null ? menuLevel : lastLevel;
+                String label = formatProfessionName(lastProfession, lastWanderingTrader);
+                return new VillagerContext(lastProfession, lastVillagerType, resolvedLevel, lastWanderingTrader, label);
+            }
         }
 
-        if (screen != null) {
-            String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
-            String wandererName = Component.translatable("entity.minecraft.wandering_trader").getString().toLowerCase(Locale.ROOT);
-            if (!wandererName.isEmpty() && title.contains(wandererName)) {
-                return new VillagerContext(null, VillagerType.PLAINS, 1, true, formatProfessionName(null, true));
-            }
-
-            for (VillagerProfession prof : BuiltInRegistries.VILLAGER_PROFESSION) {
-                if (prof == VillagerProfession.NONE || prof == VillagerProfession.NITWIT) continue;
-                String profDisplay = formatProfessionName(prof, false).toLowerCase(Locale.ROOT);
-                ResourceLocation key = BuiltInRegistries.VILLAGER_PROFESSION.getKey(prof);
-                String path = key != null ? key.getPath().replace('_', ' ').toLowerCase(Locale.ROOT) : "";
-                if ((!profDisplay.isEmpty() && title.contains(profDisplay))
-                        || (!path.isEmpty() && title.contains(path))) {
-                    return new VillagerContext(prof, VillagerType.PLAINS, menuLevel, false, formatProfessionName(prof, false));
-                }
-            }
+        if (titleMatch != null) {
+            return titleMatch;
         }
 
         Minecraft mc = Minecraft.getInstance();
@@ -171,6 +179,43 @@ public final class VillagerContextTracker {
             false,
             formatProfessionName(VillagerProfession.LIBRARIAN, false)
         );
+    }
+
+    @Nullable
+    private VillagerContext matchScreenTitle(MerchantScreen screen, int menuLevel) {
+        String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
+        if (title.isEmpty()) return null;
+
+        String wandererName = Component.translatable("entity.minecraft.wandering_trader").getString().toLowerCase(Locale.ROOT);
+        if (!wandererName.isEmpty() && (title.equals(wandererName) || title.contains(wandererName))) {
+            return new VillagerContext(null, VillagerType.PLAINS, 1, true, formatProfessionName(null, true));
+        }
+
+        VillagerProfession bestProf = null;
+        int bestMatchLen = -1;
+        for (VillagerProfession prof : BuiltInRegistries.VILLAGER_PROFESSION) {
+            if (prof == VillagerProfession.NONE || prof == VillagerProfession.NITWIT) continue;
+            String profDisplay = formatProfessionName(prof, false).toLowerCase(Locale.ROOT);
+            ResourceLocation key = BuiltInRegistries.VILLAGER_PROFESSION.getKey(prof);
+            String path = key != null ? key.getPath().replace('_', ' ').toLowerCase(Locale.ROOT) : "";
+            if ((!profDisplay.isEmpty() && title.equals(profDisplay)) || (!path.isEmpty() && title.equals(path))) {
+                return new VillagerContext(prof, VillagerType.PLAINS, menuLevel, false, formatProfessionName(prof, false));
+            }
+            int matchLen = -1;
+            if (!profDisplay.isEmpty() && title.contains(profDisplay)) {
+                matchLen = Math.max(matchLen, profDisplay.length());
+            }
+            if (!path.isEmpty() && title.contains(path)) {
+                matchLen = Math.max(matchLen, path.length());
+            }
+            if (matchLen > bestMatchLen) {
+                bestMatchLen = matchLen;
+                bestProf = prof;
+            }
+        }
+        return bestProf != null
+            ? new VillagerContext(bestProf, VillagerType.PLAINS, menuLevel, false, formatProfessionName(bestProf, false))
+            : null;
     }
 
     public static String professionKey(@Nullable VillagerProfession profession, boolean wanderingTrader) {
