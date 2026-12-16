@@ -26,6 +26,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.EnchantmentInstance;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.level.Level;
@@ -212,7 +214,7 @@ public final class VillagerTradeAnalyzer {
             return;
         }
         if (className.endsWith("EnchantedItemForEmeralds")) {
-            analyzeEnchantedItemListing(listing, tier, out);
+            analyzeEnchantedItemListing(listing, tier, level, out);
             return;
         }
         if (className.endsWith("TreasureMapForEmeralds")) {
@@ -308,6 +310,7 @@ public final class VillagerTradeAnalyzer {
     private static void analyzeEnchantedItemListing(
         VillagerTrades.ItemListing listing,
         int tier,
+        Level level,
         Map<String, PossibleTradeEntry> out
     ) {
         try {
@@ -321,7 +324,10 @@ public final class VillagerTradeAnalyzer {
             ResourceLocation emeraldId = BuiltInRegistries.ITEM.getKey(Items.EMERALD);
 
             ItemStack displayStack = itemStack.copy();
-            String name = displayStack.getHoverName().getString() + " (Random Enchant)";
+            List<PossibleTradeEntry.RandomEnchantOption> randomEnchants = computePossibleRandomEnchants(displayStack, baseCost, level);
+            String name = randomEnchants.isEmpty()
+                ? displayStack.getHoverName().getString() + " (Random Enchant)"
+                : displayStack.getHoverName().getString() + " (" + randomEnchants.size() + " possible enchants)";
             String key = tier + "|" + itemId + "|random_enchant|" + emeraldId;
 
             mergeOrInsert(
@@ -337,6 +343,7 @@ public final class VillagerTradeAnalyzer {
                     1,
                     1,
                     true,
+                    randomEnchants,
                     new ItemStack(Items.EMERALD, minCost),
                     emeraldId,
                     minCost,
@@ -351,6 +358,169 @@ public final class VillagerTradeAnalyzer {
         } catch (Throwable t) {
             EasyAutoCyclerMod.LOGGER.debug("Failed analytical EnchantedItemForEmeralds inspection", t);
         }
+    }
+
+    private static List<PossibleTradeEntry.RandomEnchantOption> computePossibleRandomEnchants(
+        ItemStack stack,
+        int baseCost,
+        Level level
+    ) {
+        int enchantability = Math.max(0, stack.getEnchantmentValue());
+        if (enchantability <= 0) return List.of();
+
+        var registry = level.registryAccess().registryOrThrow(Registries.ENCHANTMENT);
+        Optional<HolderSet.Named<Enchantment>> tagOpt = registry.getTag(EnchantmentTags.ON_TRADED_EQUIPMENT);
+        List<Holder<Enchantment>> pool = new ArrayList<>();
+        if (tagOpt.isPresent()) {
+            for (Holder<Enchantment> h : tagOpt.get()) {
+                pool.add(h);
+            }
+        } else {
+            registry.holders().forEach(pool::add);
+        }
+        if (pool.isEmpty()) return List.of();
+
+        Map<ResourceLocation, int[]> bounds = new LinkedHashMap<>(); // [minLvl, maxLvl, minEmerald]
+        Map<ResourceLocation, String> names = new HashMap<>();
+
+        for (int i = 5; i <= 19; i++) {
+            int emeraldCost = Math.max(1, Math.min(64, baseCost + i));
+            int lowMod = Math.max(1, Math.round((i + 1) * 0.85f));
+            int highMod = Math.max(lowMod, Math.round((i + 1 + 2 * (enchantability / 4)) * 1.15f));
+
+            for (int modLevel = lowMod; modLevel <= highMod; modLevel++) {
+                List<EnchantmentInstance> available =
+                    EnchantmentHelper.getAvailableEnchantmentResults(modLevel, stack, pool.stream());
+                for (EnchantmentInstance inst : available) {
+                    ResourceLocation id = inst.enchantment.unwrapKey().map(ResourceKey::location).orElse(null);
+                    if (id == null) continue;
+                    names.putIfAbsent(id, inst.enchantment.value().description().getString());
+                    int[] arr = bounds.get(id);
+                    if (arr == null) {
+                        bounds.put(id, new int[] { inst.level, inst.level, emeraldCost });
+                    } else {
+                        arr[0] = Math.min(arr[0], inst.level);
+                        arr[1] = Math.max(arr[1], inst.level);
+                        arr[2] = Math.min(arr[2], emeraldCost);
+                    }
+                }
+            }
+        }
+
+        List<PossibleTradeEntry.RandomEnchantOption> result = new ArrayList<>(bounds.size());
+        for (Map.Entry<ResourceLocation, int[]> e : bounds.entrySet()) {
+            int[] arr = e.getValue();
+            result.add(new PossibleTradeEntry.RandomEnchantOption(
+                e.getKey(),
+                names.getOrDefault(e.getKey(), e.getKey().getPath()),
+                arr[0],
+                arr[1],
+                arr[2]
+            ));
+        }
+        result.sort(Comparator.comparing(PossibleTradeEntry.RandomEnchantOption::displayName, String.CASE_INSENSITIVE_ORDER));
+        return result;
+    }
+
+    public record PriceCheckResult(
+        boolean tradeOffered,
+        boolean enchantLevelAchievable,
+        int minPossiblePrice,
+        int maxPossiblePrice,
+        int maxAchievableEnchantLevel,
+        String paymentUnit
+    ) {}
+
+    public static boolean professionSupportsEnchantments(List<PossibleTradeEntry> professionTrades) {
+        if (professionTrades == null) return false;
+        for (PossibleTradeEntry entry : professionTrades) {
+            if (entry.getEnchantmentId() != null || entry.hasPossibleRandomEnchants()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static PriceCheckResult checkFilterPrice(
+        List<PossibleTradeEntry> professionTrades,
+        @Nullable ResourceLocation itemId,
+        @Nullable ResourceLocation enchantmentId,
+        int minEnchLevel,
+        @Nullable ResourceLocation paymentItemId,
+        boolean anyPaymentItem
+    ) {
+        ResourceLocation emeraldId = BuiltInRegistries.ITEM.getKey(Items.EMERALD);
+        String paymentUnit = anyPaymentItem
+            ? "items"
+            : (paymentItemId == null ? "emeralds" : paymentItemId.getPath());
+        if (professionTrades == null || professionTrades.isEmpty()) {
+            return new PriceCheckResult(false, false, 0, 0, 0, paymentUnit);
+        }
+
+        boolean tradeOffered = false;
+        boolean enchantLevelAchievable = false;
+        int minPossible = Integer.MAX_VALUE;
+        int maxPossible = 0;
+        int maxAchievableEnchLvl = 0;
+
+        for (PossibleTradeEntry entry : professionTrades) {
+            if (itemId != null && !entry.getResultItemId().equals(itemId)) {
+                continue;
+            }
+
+            int entryMinPrice;
+            int entryMaxPrice;
+            if (anyPaymentItem) {
+                entryMinPrice = entry.getMinCostA();
+                entryMaxPrice = entry.getMaxCostA();
+            } else {
+                ResourceLocation targetPay = paymentItemId != null ? paymentItemId : emeraldId;
+                if (entry.getCostAItemId().equals(targetPay)) {
+                    entryMinPrice = entry.getMinCostA();
+                    entryMaxPrice = entry.getMaxCostA();
+                } else if (entry.getCostBItemId() != null && entry.getCostBItemId().equals(targetPay)) {
+                    entryMinPrice = entry.getMinCostB();
+                    entryMaxPrice = entry.getMaxCostB();
+                } else {
+                    continue;
+                }
+            }
+
+            if (enchantmentId == null) {
+                tradeOffered = true;
+                enchantLevelAchievable = true;
+                minPossible = Math.min(minPossible, entryMinPrice);
+                maxPossible = Math.max(maxPossible, entryMaxPrice);
+            } else if (entry.getEnchantmentId() != null && entry.getEnchantmentId().equals(enchantmentId)) {
+                tradeOffered = true;
+                maxAchievableEnchLvl = Math.max(maxAchievableEnchLvl, entry.getEnchantmentLevel());
+                if (entry.getEnchantmentLevel() >= minEnchLevel) {
+                    enchantLevelAchievable = true;
+                    minPossible = Math.min(minPossible, entryMinPrice);
+                    maxPossible = Math.max(maxPossible, entryMaxPrice);
+                }
+            } else if (entry.hasPossibleRandomEnchants()) {
+                for (PossibleTradeEntry.RandomEnchantOption opt : entry.getPossibleRandomEnchants()) {
+                    if (opt.id().equals(enchantmentId)) {
+                        tradeOffered = true;
+                        maxAchievableEnchLvl = Math.max(maxAchievableEnchLvl, opt.maxLevel());
+                        if (opt.maxLevel() >= minEnchLevel) {
+                            enchantLevelAchievable = true;
+                            int optMin = (!anyPaymentItem && paymentItemId == null && entry.isEmeraldCost())
+                                ? opt.minEmeraldCost()
+                                : entryMinPrice;
+                            minPossible = Math.min(minPossible, optMin);
+                            maxPossible = Math.max(maxPossible, entryMaxPrice);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!tradeOffered || !enchantLevelAchievable || minPossible == Integer.MAX_VALUE) {
+            return new PriceCheckResult(tradeOffered, enchantLevelAchievable, 0, 0, maxAchievableEnchLvl, paymentUnit);
+        }
+        return new PriceCheckResult(true, true, minPossible, maxPossible, maxAchievableEnchLvl, paymentUnit);
     }
 
     private static void analyzeTreasureMapListing(

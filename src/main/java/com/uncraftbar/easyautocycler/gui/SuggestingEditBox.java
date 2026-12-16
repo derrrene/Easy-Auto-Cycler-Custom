@@ -25,6 +25,7 @@ public class SuggestingEditBox extends EditBox {
 
     private final Font font;
     private final Consumer<String> onAcceptSuggestion;
+    private Consumer<String> onChangeListener = ignored -> {};
     private List<String> suggestions = new ArrayList<>();
     private List<String> matches = List.of();
     private int selectedSuggestion;
@@ -52,7 +53,12 @@ public class SuggestingEditBox extends EditBox {
         updateSuggestions(getValue());
     }
 
+    public void setOnChangeListener(@Nullable Consumer<String> listener) {
+        this.onChangeListener = listener == null ? ignored -> {} : listener;
+    }
+
     private void updateSuggestions(String currentText) {
+        onChangeListener.accept(currentText);
         String query = currentText.trim().toLowerCase(Locale.ROOT);
         selectedSuggestion = 0;
 

@@ -10,12 +10,21 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Aggregated possible trade for a villager tier, including exact/probed lowest price range.
  */
 public class PossibleTradeEntry {
+    public record RandomEnchantOption(
+        ResourceLocation id,
+        String displayName,
+        int minLevel,
+        int maxLevel,
+        int minEmeraldCost
+    ) {}
+
     private final int tier;
     private final ItemStack resultStack;
     private final ResourceLocation resultItemId;
@@ -26,6 +35,7 @@ public class PossibleTradeEntry {
     private final int enchantmentLevel;
     private final int maxEnchantmentLevel;
     private final boolean randomEnchanted;
+    private final List<RandomEnchantOption> possibleRandomEnchants;
 
     private final ItemStack costAStack;
     private final ResourceLocation costAItemId;
@@ -60,6 +70,37 @@ public class PossibleTradeEntry {
         int maxCostB,
         String displayName
     ) {
+        this(
+            tier, resultStack, resultItemId, minResultCount, maxResultCount,
+            enchantmentId, enchantmentLevel, maxEnchantmentLevel, randomEnchanted,
+            List.of(),
+            costAStack, costAItemId, minCostA, maxCostA,
+            costBStack, costBItemId, minCostB, maxCostB,
+            displayName
+        );
+    }
+
+    public PossibleTradeEntry(
+        int tier,
+        ItemStack resultStack,
+        ResourceLocation resultItemId,
+        int minResultCount,
+        int maxResultCount,
+        @Nullable ResourceLocation enchantmentId,
+        int enchantmentLevel,
+        int maxEnchantmentLevel,
+        boolean randomEnchanted,
+        List<RandomEnchantOption> possibleRandomEnchants,
+        ItemStack costAStack,
+        ResourceLocation costAItemId,
+        int minCostA,
+        int maxCostA,
+        ItemStack costBStack,
+        @Nullable ResourceLocation costBItemId,
+        int minCostB,
+        int maxCostB,
+        String displayName
+    ) {
         this.tier = tier;
         this.resultStack = resultStack.copy();
         this.resultItemId = resultItemId;
@@ -69,6 +110,7 @@ public class PossibleTradeEntry {
         this.enchantmentLevel = enchantmentLevel;
         this.maxEnchantmentLevel = Math.max(1, maxEnchantmentLevel);
         this.randomEnchanted = randomEnchanted;
+        this.possibleRandomEnchants = possibleRandomEnchants == null ? List.of() : List.copyOf(possibleRandomEnchants);
         this.costAStack = costAStack.copy();
         this.costAItemId = costAItemId;
         this.minCostA = minCostA;
@@ -84,6 +126,11 @@ public class PossibleTradeEntry {
         sb.append(resultItemId.toString()).append(' ').append(resultItemId.getPath()).append(' ');
         if (enchantmentId != null) {
             sb.append(enchantmentId.toString()).append(' ').append(enchantmentId.getPath()).append(' ');
+        }
+        for (RandomEnchantOption opt : this.possibleRandomEnchants) {
+            sb.append(opt.displayName()).append(' ')
+              .append(opt.id().toString()).append(' ')
+              .append(opt.id().getPath()).append(' ');
         }
         sb.append(costAStack.getHoverName().getString()).append(' ');
         sb.append(costAItemId.toString()).append(' ').append(costAItemId.getPath()).append(' ');
@@ -115,6 +162,8 @@ public class PossibleTradeEntry {
     public int getMaxEnchantmentLevel() { return maxEnchantmentLevel; }
     public boolean isMaxLevelEnchantment() { return enchantmentId == null || enchantmentLevel >= maxEnchantmentLevel; }
     public boolean isRandomEnchanted() { return randomEnchanted; }
+    public List<RandomEnchantOption> getPossibleRandomEnchants() { return possibleRandomEnchants; }
+    public boolean hasPossibleRandomEnchants() { return !possibleRandomEnchants.isEmpty(); }
     public ItemStack getCostAStack() { return costAStack; }
     public ResourceLocation getCostAItemId() { return costAItemId; }
     public int getMinCostA() { return minCostA; }

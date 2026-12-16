@@ -43,3 +43,11 @@ description='''${mod_description}'''
     versionRange="[1.21.1-1.0.0,)"  # Adjust version range as needed
     ordering="AFTER"
     side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="jei"
+    type="optional"
+    mandatory=false
+    versionRange="[19.0.0,)"
+    ordering="NONE"
+    side="CLIENT"

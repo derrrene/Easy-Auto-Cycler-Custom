@@ -3,7 +3,9 @@ package com.uncraftbar.easyautocycler;
 import com.uncraftbar.easyautocycler.config.ClientConfig;
 import com.uncraftbar.easyautocycler.config.FilterConfig;
 import com.uncraftbar.easyautocycler.filter.FilterEntry;
+import com.uncraftbar.easyautocycler.trade.PossibleTradeEntry;
 import com.uncraftbar.easyautocycler.trade.VillagerContextTracker;
+import com.uncraftbar.easyautocycler.trade.VillagerTradeAnalyzer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -15,6 +17,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.entity.npc.VillagerProfession;
+import net.minecraft.world.entity.npc.VillagerType;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.item.ItemStack;
@@ -23,6 +27,7 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
+import net.minecraft.world.level.Level;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.network.PacketDistributor;
 
@@ -30,6 +35,7 @@ import javax.annotation.Nullable;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -240,6 +246,12 @@ public class AutomationManager {
         if (entry == null || !entry.isValid()) return;
         String key = normalizeProfessionKey(professionKey);
         migrateOldConfigToFilters();
+        if (addFilterInternal(key, entry)) {
+            saveFiltersToConfig();
+        }
+    }
+
+    private boolean addFilterInternal(String key, FilterEntry entry) {
         List<FilterEntry> list = filtersByProfession.computeIfAbsent(key, k -> new ArrayList<>());
         for (FilterEntry existing : list) {
             if (existing.isEnabled() == entry.isEnabled()
@@ -250,11 +262,108 @@ public class AutomationManager {
                     && Objects.equals(existing.getPaymentItemId(), entry.getPaymentItemId())
                     && existing.isAnyPaymentItem() == entry.isAnyPaymentItem()
                     && existing.getMaxPrice() == entry.getMaxPrice()) {
-                return;
+                return false;
             }
         }
         list.add(new FilterEntry(entry));
-        saveFiltersToConfig();
+        return true;
+    }
+
+    /**
+     * Moves any filters stored under a profession that cannot offer them (e.g. migrated from
+     * legacy flat config into librarian) into the profession that actually offers the trade.
+     */
+    public boolean reconcileMismatchedProfessionFilters(@Nullable Level level) {
+        if (level == null || filtersByProfession.isEmpty()) return false;
+
+        Map<String, List<PossibleTradeEntry>> tradesCache = new LinkedHashMap<>();
+        boolean changed = false;
+
+        List<Map.Entry<String, List<FilterEntry>>> snapshot = new ArrayList<>(filtersByProfession.entrySet());
+        for (Map.Entry<String, List<FilterEntry>> profEntry : snapshot) {
+            String profKey = profEntry.getKey();
+            List<FilterEntry> list = profEntry.getValue();
+            if (list == null || list.isEmpty()) continue;
+
+            List<PossibleTradeEntry> ownTrades = getTradesForKey(profKey, level, tradesCache);
+            if (ownTrades.isEmpty()) continue;
+
+            Iterator<FilterEntry> it = list.iterator();
+            while (it.hasNext()) {
+                FilterEntry filter = it.next();
+                VillagerTradeAnalyzer.PriceCheckResult ownRes = VillagerTradeAnalyzer.checkFilterPrice(
+                    ownTrades, filter.getItemId(), filter.getEnchantmentId(),
+                    filter.getEnchantmentLevel(), filter.getPaymentItemId(), filter.isAnyPaymentItem());
+                if (ownRes.tradeOffered()) continue;
+
+                String matchedKey = findOfferingProfessionKey(filter, profKey, level, tradesCache);
+                if (matchedKey != null) {
+                    it.remove();
+                    addFilterInternal(matchedKey, filter);
+                    changed = true;
+                    EasyAutoCyclerMod.LOGGER.info(
+                        "Reassigned mismatched filter '{}' from {} to {}",
+                        filter.getDisplayName().getString(), profKey, matchedKey);
+                }
+            }
+        }
+
+        if (changed) {
+            filtersByProfession.entrySet().removeIf(e -> e.getValue() == null || e.getValue().isEmpty());
+            saveFiltersToConfig();
+        }
+        return changed;
+    }
+
+    private List<PossibleTradeEntry> getTradesForKey(
+        String profKey,
+        Level level,
+        Map<String, List<PossibleTradeEntry>> cache
+    ) {
+        if (cache.containsKey(profKey)) return cache.get(profKey);
+        List<PossibleTradeEntry> trades = List.of();
+        if ("minecraft:wandering_trader".equals(profKey)) {
+            trades = VillagerTradeAnalyzer.analyzeWanderingTrader(level);
+        } else {
+            for (VillagerProfession prof : VillagerTradeAnalyzer.getAvailableProfessions()) {
+                if (VillagerContextTracker.professionKey(prof, false).equals(profKey)) {
+                    trades = VillagerTradeAnalyzer.analyzeProfession(prof, VillagerType.PLAINS, level);
+                    break;
+                }
+            }
+        }
+        cache.put(profKey, trades);
+        return trades;
+    }
+
+    @Nullable
+    private String findOfferingProfessionKey(
+        FilterEntry filter,
+        String excludeKey,
+        Level level,
+        Map<String, List<PossibleTradeEntry>> cache
+    ) {
+        for (VillagerProfession prof : VillagerTradeAnalyzer.getAvailableProfessions()) {
+            String candidateKey = VillagerContextTracker.professionKey(prof, false);
+            if (candidateKey.equals(excludeKey)) continue;
+            List<PossibleTradeEntry> trades = getTradesForKey(candidateKey, level, cache);
+            VillagerTradeAnalyzer.PriceCheckResult res = VillagerTradeAnalyzer.checkFilterPrice(
+                trades, filter.getItemId(), filter.getEnchantmentId(),
+                filter.getEnchantmentLevel(), filter.getPaymentItemId(), filter.isAnyPaymentItem());
+            if (res.tradeOffered()) {
+                return candidateKey;
+            }
+        }
+        if (!"minecraft:wandering_trader".equals(excludeKey)) {
+            List<PossibleTradeEntry> trades = getTradesForKey("minecraft:wandering_trader", level, cache);
+            VillagerTradeAnalyzer.PriceCheckResult res = VillagerTradeAnalyzer.checkFilterPrice(
+                trades, filter.getItemId(), filter.getEnchantmentId(),
+                filter.getEnchantmentLevel(), filter.getPaymentItemId(), filter.isAnyPaymentItem());
+            if (res.tradeOffered()) {
+                return "minecraft:wandering_trader";
+            }
+        }
+        return null;
     }
 
     private static String normalizeProfessionKey(String key) {
@@ -461,6 +570,7 @@ public class AutomationManager {
         }
         
         MerchantScreen merchantScreen = (MerchantScreen) currentScreen;
+        reconcileMismatchedProfessionFilters(Minecraft.getInstance().level);
         VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(merchantScreen);
         this.activeProfessionKey = ctx.professionKey();
 
@@ -474,6 +584,23 @@ public class AutomationManager {
         if (enabledFilters.isEmpty() && targetEnchantment == null && targetItemId == null) {
             this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.error.noconfig_profession", ctx.displayLabel()));
             EasyAutoCyclerMod.LOGGER.warn("Starting cycle without filters defined for {}.", activeProfessionKey);
+        } else if (!enabledFilters.isEmpty() && Minecraft.getInstance().level != null) {
+            List<PossibleTradeEntry> profTrades = ctx.wanderingTrader()
+                ? VillagerTradeAnalyzer.analyzeWanderingTrader(Minecraft.getInstance().level)
+                : VillagerTradeAnalyzer.analyzeProfession(ctx.profession(), ctx.villagerType(), Minecraft.getInstance().level);
+            if (!profTrades.isEmpty()) {
+                for (FilterEntry filter : enabledFilters) {
+                    VillagerTradeAnalyzer.PriceCheckResult res = VillagerTradeAnalyzer.checkFilterPrice(
+                        profTrades, filter.getItemId(), filter.getEnchantmentId(),
+                        filter.getEnchantmentLevel(), filter.getPaymentItemId(), filter.isAnyPaymentItem());
+                    if (res.tradeOffered() && res.enchantLevelAchievable() && filter.getMaxPrice() < res.minPossiblePrice()) {
+                        this.sendMessageToPlayer(Component.translatable(
+                            "chat.easyautocycler.warn.below_min_price",
+                            filter.getDisplayName(), filter.getMaxPrice(), ctx.displayLabel(),
+                            res.minPossiblePrice(), res.paymentUnit()));
+                    }
+                }
+            }
         }
 
         reloadClientSettings();

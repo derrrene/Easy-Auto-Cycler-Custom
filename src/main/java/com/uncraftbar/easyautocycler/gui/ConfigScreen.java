@@ -22,6 +22,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.npc.VillagerProfession;
 import net.minecraft.world.entity.npc.VillagerType;
 import net.minecraft.world.item.ItemStack;
+import net.neoforged.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -71,6 +72,7 @@ public class ConfigScreen extends Screen {
     private static final int TRADE_ROW_HEIGHT = 36;
 
     @Nullable private final Screen previousScreen;
+    private final boolean openedFromMerchant;
     private Tab activeTab;
 
     // Tab 1: Per-profession filters & settings state
@@ -90,6 +92,7 @@ public class ConfigScreen extends Screen {
     private final VillagerType villagerType;
     private final List<@Nullable VillagerProfession> professionChoices = new ArrayList<>();
     private int selectedChoiceIndex = 0;
+    private final int initialChoiceIndex;
     private List<PossibleTradeEntry> allTrades = List.of();
     private List<PossibleTradeEntry> filteredTrades = List.of();
     private int tierFilter = 0; // 0 = All, 1..5 = level
@@ -113,6 +116,7 @@ public class ConfigScreen extends Screen {
     private EditBox searchBox;
     private ScrollableContainer tradesContainer;
     @Nullable private ItemStack pendingTooltipStack = null;
+    @Nullable private List<Component> pendingCustomTooltip = null;
     private int pendingTooltipX = 0;
     private int pendingTooltipY = 0;
 
@@ -127,9 +131,11 @@ public class ConfigScreen extends Screen {
     public ConfigScreen(@Nullable Screen previousScreen, Component title, Tab initialTab) {
         super(title);
         this.previousScreen = previousScreen;
+        this.openedFromMerchant = previousScreen instanceof MerchantScreen;
         this.activeTab = initialTab;
 
         AutomationManager.INSTANCE.reloadClientSettings();
+        AutomationManager.INSTANCE.reconcileMismatchedProfessionFilters(Minecraft.getInstance().level);
         copyProfileMap(AutomationManager.INSTANCE.getAllFiltersByProfession(), draftFiltersByProfession);
         copyProfileMap(draftFiltersByProfession, originalFiltersByProfession);
         draftMatchAnyByProfession.putAll(AutomationManager.INSTANCE.getAllMatchAnyByProfession());
@@ -154,12 +160,14 @@ public class ConfigScreen extends Screen {
             int idx = professionChoices.indexOf(ctx.profession());
             selectedChoiceIndex = idx >= 0 ? idx : 0;
         }
+        this.initialChoiceIndex = selectedChoiceIndex;
     }
 
     @Override
     protected void init() {
         super.init();
-        panel = GuiLayout.centeredPanel(width, height, 460, height - GuiTheme.OUTER_MARGIN * 2);
+        panel = GuiLayout.panelWithRightReserve(
+            width, height, 460, height - GuiTheme.OUTER_MARGIN * 2, ModList.get().isLoaded("jei"));
         int left = panel.innerLeft();
         int contentWidth = panel.innerWidth();
 
@@ -175,13 +183,17 @@ public class ConfigScreen extends Screen {
                 b -> switchTab(Tab.POSSIBLE_TRADES))
             .pos(left + tabWidth + GuiTheme.GAP, tabY).size(contentWidth - tabWidth - GuiTheme.GAP, GuiTheme.CONTROL_HEIGHT).build());
 
-        // Shared Profession Switcher (applies to both Filters & Possible Trades)
+        // Shared Profession Header (arrows shown on Possible Trades or when opened outside MerchantScreen)
         int profY = tabY + TAB_BAR_HEIGHT + 2;
-        int arrowWidth = 22;
-        addRenderableWidget(Button.builder(Component.literal("<"), b -> switchProfession(-1))
-            .pos(left, profY).size(arrowWidth, GuiTheme.CONTROL_HEIGHT).build());
-        addRenderableWidget(Button.builder(Component.literal(">"), b -> switchProfession(1))
-            .pos(left + contentWidth - arrowWidth, profY).size(arrowWidth, GuiTheme.CONTROL_HEIGHT).build());
+        if (showProfessionArrows()) {
+            int arrowWidth = 22;
+            addRenderableWidget(Button.builder(Component.literal("<"), b -> switchProfession(-1))
+                .pos(left, profY).size(arrowWidth, GuiTheme.CONTROL_HEIGHT).build());
+            addRenderableWidget(Button.builder(Component.literal(">"), b -> switchProfession(1))
+                .pos(left + contentWidth - arrowWidth, profY).size(arrowWidth, GuiTheme.CONTROL_HEIGHT).build());
+        }
+
+        loadSelectedProfessionTradesData();
 
         int bodyTop = profY + PROF_BAR_HEIGHT + 2;
         if (activeTab == Tab.FILTERS) {
@@ -189,6 +201,10 @@ public class ConfigScreen extends Screen {
         } else {
             initPossibleTradesTab(left, contentWidth, bodyTop);
         }
+    }
+
+    private boolean showProfessionArrows() {
+        return activeTab == Tab.POSSIBLE_TRADES || !openedFromMerchant;
     }
 
     private void initFiltersTab(int left, int contentWidth, int bodyTop) {
@@ -258,10 +274,10 @@ public class ConfigScreen extends Screen {
     private void initPossibleTradesTab(int left, int contentWidth, int bodyTop) {
         // Row 1: Search + Max-Level Books toggle + Tier + Sort
         int row1Y = bodyTop;
-        int booksW = 92;
-        int tierW = 76;
-        int sortW = 80;
-        int searchW = Math.max(70, contentWidth - booksW - tierW - sortW - GuiTheme.GAP * 3);
+        int booksW = contentWidth < 400 ? Math.min(90, contentWidth / 4) : 92;
+        int tierW = contentWidth < 400 ? Math.min(72, contentWidth / 5) : 76;
+        int sortW = contentWidth < 400 ? Math.min(76, contentWidth / 5) : 80;
+        int searchW = Math.max(64, contentWidth - booksW - tierW - sortW - GuiTheme.GAP * 3);
 
         searchBox = new EditBox(font, left, row1Y, searchW, GuiTheme.CONTROL_HEIGHT,
             Component.translatable("gui.easyautocycler.trades.search"));
@@ -335,6 +351,9 @@ public class ConfigScreen extends Screen {
     private void switchTab(Tab target) {
         if (this.activeTab == target) return;
         this.activeTab = target;
+        if (target == Tab.FILTERS && openedFromMerchant) {
+            this.selectedChoiceIndex = this.initialChoiceIndex;
+        }
         this.errorText = Component.empty();
         rebuildWidgets();
     }
@@ -354,6 +373,7 @@ public class ConfigScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         pendingTooltipStack = null;
+        pendingCustomTooltip = null;
         renderBackground(graphics, mouseX, mouseY, partialTick);
         GuiTheme.panel(graphics, panel.x(), panel.y(), panel.right(), panel.bottom());
 
@@ -403,10 +423,11 @@ public class ConfigScreen extends Screen {
         }
         graphics.drawString(font, subtitle, left, panel.y() + 20, subtitleColor, false);
 
-        // Shared Profession Switcher center banner
+        // Profession Header center banner
         int profY = panel.y() + HEADER_HEIGHT + TAB_BAR_HEIGHT + 2;
-        int labelX = left + 26;
-        int labelW = contentWidth - 52;
+        int inset = showProfessionArrows() ? 26 : 0;
+        int labelX = left + inset;
+        int labelW = contentWidth - inset * 2;
         GuiTheme.section(graphics, labelX, profY, labelX + labelW, profY + GuiTheme.CONTROL_HEIGHT);
         String profName = selectedProfessionName();
         Component profLabel = activeTab == Tab.FILTERS
@@ -420,7 +441,9 @@ public class ConfigScreen extends Screen {
             renderPossibleTradesTabOverlay(graphics, left, contentWidth);
         }
 
-        if (pendingTooltipStack != null && !pendingTooltipStack.isEmpty()) {
+        if (pendingCustomTooltip != null && !pendingCustomTooltip.isEmpty()) {
+            graphics.renderComponentTooltip(font, pendingCustomTooltip, pendingTooltipX, pendingTooltipY);
+        } else if (pendingTooltipStack != null && !pendingTooltipStack.isEmpty()) {
             graphics.renderTooltip(font, pendingTooltipStack, pendingTooltipX, pendingTooltipY);
         }
         graphics.flush();
@@ -536,13 +559,14 @@ public class ConfigScreen extends Screen {
 
     private void openFilterEditor(@Nullable FilterEntry filterToEdit) {
         List<FilterEntry> activeFilters = currentFilters();
+        String profName = selectedProfessionName();
         if (filterToEdit == null) {
             FilterEntry newFilter = new FilterEntry();
             Minecraft.getInstance().setScreen(new FilterEditorScreen(this, newFilter, ignored -> {
                 activeFilters.add(newFilter);
                 refreshFiltersList();
                 updateFiltersTabLabel();
-            }));
+            }, profName, allTrades));
             return;
         }
 
@@ -552,7 +576,7 @@ public class ConfigScreen extends Screen {
             Minecraft.getInstance().setScreen(new FilterEditorScreen(this, copy, ignored -> {
                 activeFilters.set(index, copy);
                 refreshFiltersList();
-            }));
+            }, profName, allTrades));
         }
     }
 
@@ -561,6 +585,7 @@ public class ConfigScreen extends Screen {
         filtersContainer.clearWidgets();
         int usableWidth = filtersContainer.getWidth() - 10;
         List<FilterEntry> activeFilters = currentFilters();
+        String profName = selectedProfessionName();
 
         for (int index = 0; index < activeFilters.size(); index++) {
             FilterEntry filter = activeFilters.get(index);
@@ -573,10 +598,33 @@ public class ConfigScreen extends Screen {
                 .create(x + 5, y + 7, 38, 20, Component.translatable("gui.easyautocycler.filters.enabled"),
                     (button, value) -> filter.setEnabled(value));
 
+            Component rowLabel = filter.getDisplayName();
+            Component rowTooltip = null;
+            if (!allTrades.isEmpty()) {
+                VillagerTradeAnalyzer.PriceCheckResult res = VillagerTradeAnalyzer.checkFilterPrice(
+                    allTrades, filter.getItemId(), filter.getEnchantmentId(),
+                    filter.getEnchantmentLevel(), filter.getPaymentItemId(), filter.isAnyPaymentItem());
+                if (!res.tradeOffered()) {
+                    rowLabel = Component.literal("⚠ ").withStyle(ChatFormatting.YELLOW).append(rowLabel);
+                    rowTooltip = Component.translatable("gui.easyautocycler.filter.warn.not_offered", profName);
+                } else if (filter.getEnchantmentId() != null && !res.enchantLevelAchievable()) {
+                    rowLabel = Component.literal("⚠ ").withStyle(ChatFormatting.YELLOW).append(rowLabel);
+                    rowTooltip = Component.translatable("gui.easyautocycler.filter.warn.level_unachievable",
+                        profName, res.maxAchievableEnchantLevel());
+                } else if (filter.getMaxPrice() < res.minPossiblePrice()) {
+                    rowLabel = Component.literal("⚠ ").withStyle(ChatFormatting.YELLOW).append(rowLabel);
+                    rowTooltip = Component.translatable("gui.easyautocycler.filter.warn.below_min_price",
+                        filter.getMaxPrice(), res.minPossiblePrice(), res.paymentUnit());
+                }
+            }
+
             int deleteWidth = 24;
             int editX = x + 48;
-            Button edit = Button.builder(filter.getDisplayName(), button -> openFilterEditor(filter))
+            Button edit = Button.builder(rowLabel, button -> openFilterEditor(filter))
                 .pos(editX, y + 3).size(usableWidth - 48 - deleteWidth - 8, 26).build();
+            if (rowTooltip != null) {
+                edit.setTooltip(Tooltip.create(rowTooltip));
+            }
             Button delete = Button.builder(Component.literal("×").withStyle(ChatFormatting.RED), button -> {
                 activeFilters.remove(filter);
                 refreshFiltersList();
@@ -616,6 +664,7 @@ public class ConfigScreen extends Screen {
     private void switchProfession(int delta) {
         if (professionChoices.isEmpty()) return;
         selectedChoiceIndex = (selectedChoiceIndex + delta + professionChoices.size()) % professionChoices.size();
+        loadSelectedProfessionTradesData();
         updateFiltersTabLabel();
         if (activeTab == Tab.FILTERS) {
             if (matchModeButton != null) {
@@ -624,11 +673,11 @@ public class ConfigScreen extends Screen {
             }
             refreshFiltersList();
         } else {
-            loadSelectedProfessionTrades();
+            applyFilterAndSort();
         }
     }
 
-    private void loadSelectedProfessionTrades() {
+    private void loadSelectedProfessionTradesData() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
             allTrades = List.of();
@@ -640,6 +689,10 @@ public class ConfigScreen extends Screen {
                 allTrades = VillagerTradeAnalyzer.analyzeProfession(prof, villagerType, mc.level);
             }
         }
+    }
+
+    private void loadSelectedProfessionTrades() {
+        loadSelectedProfessionTradesData();
         applyFilterAndSort();
     }
 
@@ -698,7 +751,7 @@ public class ConfigScreen extends Screen {
             statusBanner = Component.translatable("gui.easyautocycler.trades.added_filter",
                 entry.getDisplayName(), draft.getMaxPrice()).withStyle(ChatFormatting.GREEN);
             statusExpiresMs = System.currentTimeMillis() + 4000L;
-        }));
+        }, selectedProfessionName(), allTrades));
     }
 
     private void addSavedFilterAndSync(FilterEntry filter) {
@@ -792,6 +845,11 @@ public class ConfigScreen extends Screen {
         if (minecraft != null) minecraft.setScreen(previousScreen);
     }
 
+    @Nullable
+    public GuiLayout.Bounds getPanelBounds() {
+        return panel;
+    }
+
     @Override
     public boolean isPauseScreen() {
         return false;
@@ -860,10 +918,31 @@ public class ConfigScreen extends Screen {
                     recordTooltip(costA);
                 } else if (!costB.isEmpty() && isInside(mouseX, mouseY, costAX + 18, iconY, 16, 16)) {
                     recordTooltip(costB);
+                } else if (entry.hasPossibleRandomEnchants() && mouseX < addBtnX) {
+                    recordCustomTooltip(buildRandomEnchantTooltip());
                 } else if (isInside(mouseX, mouseY, resultX, iconY, 16, 16)) {
                     recordTooltip(entry.getResultStack());
                 }
             }
+        }
+
+        private List<Component> buildRandomEnchantTooltip() {
+            List<Component> lines = new ArrayList<>();
+            lines.add(entry.getResultStack().getHoverName().copy().withStyle(ChatFormatting.AQUA));
+            lines.add(Component.literal("Emerald cost: " + entry.formatPriceRange() + " (Lv. 5-19 enchants)")
+                .withStyle(ChatFormatting.GRAY));
+            lines.add(Component.literal("Possible Random Enchants:").withStyle(ChatFormatting.GOLD));
+            for (PossibleTradeEntry.RandomEnchantOption opt : entry.getPossibleRandomEnchants()) {
+                String lvlText = opt.minLevel() == opt.maxLevel()
+                    ? "Lv." + opt.minLevel()
+                    : "Lv." + opt.minLevel() + "-" + opt.maxLevel();
+                lines.add(Component.empty()
+                    .append(Component.literal(" • ").withStyle(ChatFormatting.DARK_GRAY))
+                    .append(Component.literal(opt.displayName() + " ").withStyle(ChatFormatting.WHITE))
+                    .append(Component.literal(lvlText).withStyle(ChatFormatting.YELLOW))
+                    .append(Component.literal(" (min " + opt.minEmeraldCost() + " em)").withStyle(ChatFormatting.GREEN)));
+            }
+            return lines;
         }
 
         private void renderItemWithCount(GuiGraphics graphics, ItemStack stack, int x, int y) {
@@ -888,6 +967,20 @@ public class ConfigScreen extends Screen {
                 / Math.max(1, Minecraft.getInstance().getWindow().getScreenWidth()));
             if (tradesContainer != null && screenY >= tradesContainer.getY() && screenY <= tradesContainer.getY() + tradesContainer.getHeight()) {
                 pendingTooltipStack = stack;
+                pendingTooltipX = screenX;
+                pendingTooltipY = screenY;
+            }
+        }
+
+        private void recordCustomTooltip(List<Component> lines) {
+            int screenY = (int) (Minecraft.getInstance().mouseHandler.ypos()
+                * Minecraft.getInstance().getWindow().getGuiScaledHeight()
+                / Math.max(1, Minecraft.getInstance().getWindow().getScreenHeight()));
+            int screenX = (int) (Minecraft.getInstance().mouseHandler.xpos()
+                * Minecraft.getInstance().getWindow().getGuiScaledWidth()
+                / Math.max(1, Minecraft.getInstance().getWindow().getScreenWidth()));
+            if (tradesContainer != null && screenY >= tradesContainer.getY() && screenY <= tradesContainer.getY() + tradesContainer.getHeight()) {
+                pendingCustomTooltip = lines;
                 pendingTooltipX = screenX;
                 pendingTooltipY = screenY;
             }

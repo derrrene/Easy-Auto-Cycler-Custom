@@ -9,14 +9,20 @@
 </div>
 
 > [!IMPORTANT]
-> **AI-Generated / AI-Made Disclaimer:** All modifications in this fork (`3.1.3-custom.3` and earlier `custom` builds) were created with AI assistance based on Uncraftbar's open-source, MIT-licensed [Easy-Auto-Cycler](https://github.com/Uncraftbar/Easy-Auto-Cycler). This fork is an independent community modification and is not affiliated with, maintained by, or endorsed by Uncraftbar.
+> **AI-Generated / AI-Made Disclaimer:** All modifications in this fork (`3.1.3-custom.5` and earlier `custom` builds) were created with AI assistance based on Uncraftbar's open-source, MIT-licensed [Easy-Auto-Cycler](https://github.com/Uncraftbar/Easy-Auto-Cycler). This fork is an independent community modification and is not affiliated with, maintained by, or endorsed by Uncraftbar.
 
-## What's Added in This Custom Build (`3.1.3-custom.3`)
+## What's Added in This Custom Build (`3.1.3-custom.5`)
 
 - **Possible Trades & Lowest Prices Tab (No Cycling Required):** Built directly into **Configure Auto Cycler** as a second tab (or press <kbd>V</kbd> to jump straight to it). Inspects all possible trades across levels 1–5 for any vanilla or modded villager profession (plus Wandering Traders and Easy Villagers trader blocks) without rolling the villager in-world, showing exact/probed emerald price ranges and highlighting the lowest possible price.
+  - **Random Enchants on Tools, Weapons & Armor:** Hover any enchanted tool, weapon, or armor trade in **Possible Trades** to see all rollable random enchantments, achievable level ranges, and minimum emerald costs (and search directly by enchantment name like `fortune` or `protection`).
   - **`Books: All` / `Books: Max Only` Toggle:** Hides low-level multi-tier enchanted books (such as *Efficiency I–IV* or *Bane of Arthropods I–IV*) while keeping max-level books (*Efficiency V*, *Mending*, *Silk Touch*, etc.).
   - **One-Click Filter Creation:** Click **`+ Min`** to add a filter at the trade's exact lowest price, or **`Edit`** to customize it before saving.
-- **Per-Villager Profession Filter Profiles:** A shared `<` `[Profession]` `>` bar controls both tabs. Filters and `OR`/`AND` mode are saved per profession in `config/easyautocycler-filters.json`, so Librarian book filters never run when cycling a Mason, Farmer, Armorer, etc.
+- **Profession-Scoped Filters & Smart Warnings:**
+  - Opening **Configure Auto Cycler** from a villager shows **only that villager's settings and trades** on the **Filters & Settings** tab (e.g., Mason only shows Mason filters and hides irrelevant Enchantment fields in the filter editor, while Librarian shows Librarian filters and enchanted books).
+  - Autocomplete IDs in the filter editor are scoped to items, payments, and enchantments that profession actually trades.
+  - Shows a live non-blocking warning in the filter editor, filter list (`⚠`), and chat if your `Max Payment Cost` is set below the villager's base minimum price (or if the profession doesn't offer that trade/level).
+  - Automatically reconciles mismatched filters (e.g., older flat-list filters migrated into Librarian) into the profession that actually offers them.
+- **JEI Overlay & Drag-and-Drop Integration (Optional):** When JEI is installed, the **Configure Auto Cycler** and **Edit Filter** screens reserve space so JEI renders on the right side, and you can drag-and-drop items or enchanted books directly from JEI into the filter editor inputs.
 - **All Villager Types & Dual Mod Support:** Supports all professions, buy/sell emerald trades (including an **Any Payment Item** option), and automatically falls back between **Easy Villagers** and **Trade Cycling**.
 - **Configurable Cycling Speed, Quit Timer & Max Cycles:** Set **`Delay (ticks)`** (`0` = max speed), **`Quit (sec, 0=off)`**, and **`Max Cycles (0=off)`** inside **Configure Auto Cycler** (saved in `config/easyautocycler-client.json`), with a live status bar on the trading screen while running.
 
