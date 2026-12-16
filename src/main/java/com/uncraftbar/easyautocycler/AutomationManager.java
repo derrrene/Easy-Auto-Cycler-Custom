@@ -1,7 +1,9 @@
 package com.uncraftbar.easyautocycler;
 
-import com.uncraftbar.easyautocycler.filter.FilterEntry;
+import com.uncraftbar.easyautocycler.config.ClientConfig;
 import com.uncraftbar.easyautocycler.config.FilterConfig;
+import com.uncraftbar.easyautocycler.filter.FilterEntry;
+import com.uncraftbar.easyautocycler.trade.VillagerContextTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -28,7 +30,10 @@ import javax.annotation.Nullable;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -36,16 +41,24 @@ public class AutomationManager {
 
     public static final AutomationManager INSTANCE = new AutomationManager();
     
-    // Load filters on class initialization
+    // Load filters and client settings on class initialization
     static {
         INSTANCE.loadFiltersFromConfig();
+        INSTANCE.reloadClientSettings();
     }
 
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private boolean waitingForOfferUpdate = false;
     private int waitingForOfferTicks = 0;
     private int currentCycles = 0;
-    private static final int OFFER_UPDATE_TIMEOUT_TICKS = 100;
+    private long runStartTimeMs = 0L;
+    private int delayCountdownTicks = 0;
+
+    // Configurable speed and quit settings (persisted in ClientConfig)
+    private int cycleDelayTicks = 0;
+    private int quitAfterSeconds = 0;
+    private int maxCycles = 0;
+    private int packetTimeoutSeconds = 5;
 
     // Mode constants for cycling
     public static final int MODE_ENCHANTMENT = 0;
@@ -60,9 +73,10 @@ public class AutomationManager {
     private int targetLevel = 1;
     private int targetItemCount = 1;
     
-    // New multi-filter system
-    private List<FilterEntry> filterEntries = new ArrayList<>();
-    private boolean matchAny = true; // true = OR logic, false = AND logic
+    // Per-profession multi-filter system
+    private final Map<String, List<FilterEntry>> filtersByProfession = new LinkedHashMap<>();
+    private final Map<String, Boolean> matchAnyByProfession = new LinkedHashMap<>();
+    private String activeProfessionKey = "minecraft:librarian";
     private FilterEntry lastMatchedFilter = null;
 
     // Mod integration handlers
@@ -182,6 +196,70 @@ public class AutomationManager {
     private AutomationManager() {}
 
     public boolean isRunning() { return isRunning.get(); }
+    public int getCurrentCycles() { return currentCycles; }
+    public int getCycleDelayTicks() { return cycleDelayTicks; }
+    public int getQuitAfterSeconds() { return quitAfterSeconds; }
+    public int getMaxCycles() { return maxCycles; }
+    public int getPacketTimeoutSeconds() { return packetTimeoutSeconds; }
+
+    public int getElapsedSeconds() {
+        if (!isRunning.get() || runStartTimeMs <= 0L) return 0;
+        return (int) Math.max(0L, (System.currentTimeMillis() - runStartTimeMs) / 1000L);
+    }
+
+    public int getRemainingSeconds() {
+        if (quitAfterSeconds <= 0) return 0;
+        return Math.max(0, quitAfterSeconds - getElapsedSeconds());
+    }
+
+    public void reloadClientSettings() {
+        ClientConfig.Config cfg = ClientConfig.load();
+        this.cycleDelayTicks = cfg.cycleDelayTicks;
+        this.quitAfterSeconds = cfg.quitAfterSeconds;
+        this.maxCycles = cfg.maxCycles;
+        this.packetTimeoutSeconds = cfg.packetTimeoutSeconds;
+    }
+
+    public void applyClientSettings(int delayTicks, int quitSec, int maxCyc) {
+        ClientConfig.Config cfg = ClientConfig.load();
+        cfg.cycleDelayTicks = delayTicks;
+        cfg.quitAfterSeconds = quitSec;
+        cfg.maxCycles = maxCyc;
+        ClientConfig.save(cfg);
+        this.cycleDelayTicks = cfg.cycleDelayTicks;
+        this.quitAfterSeconds = cfg.quitAfterSeconds;
+        this.maxCycles = cfg.maxCycles;
+        this.packetTimeoutSeconds = cfg.packetTimeoutSeconds;
+    }
+
+    public void addFilterAndSave(FilterEntry entry) {
+        addFilterAndSave(activeProfessionKey, entry);
+    }
+
+    public void addFilterAndSave(String professionKey, FilterEntry entry) {
+        if (entry == null || !entry.isValid()) return;
+        String key = normalizeProfessionKey(professionKey);
+        migrateOldConfigToFilters();
+        List<FilterEntry> list = filtersByProfession.computeIfAbsent(key, k -> new ArrayList<>());
+        for (FilterEntry existing : list) {
+            if (existing.isEnabled() == entry.isEnabled()
+                    && Objects.equals(existing.getItemId(), entry.getItemId())
+                    && existing.getMinCount() == entry.getMinCount()
+                    && Objects.equals(existing.getEnchantmentId(), entry.getEnchantmentId())
+                    && existing.getEnchantmentLevel() == entry.getEnchantmentLevel()
+                    && Objects.equals(existing.getPaymentItemId(), entry.getPaymentItemId())
+                    && existing.isAnyPaymentItem() == entry.isAnyPaymentItem()
+                    && existing.getMaxPrice() == entry.getMaxPrice()) {
+                return;
+            }
+        }
+        list.add(new FilterEntry(entry));
+        saveFiltersToConfig();
+    }
+
+    private static String normalizeProfessionKey(String key) {
+        return (key == null || key.isBlank()) ? "minecraft:librarian" : key;
+    }
     @Nullable public Enchantment getTargetEnchantment() { return targetEnchantment; }
     @Nullable public ResourceLocation getTargetEnchantmentId() { return targetEnchantmentId; }
     @Nullable public ResourceLocation getTargetItemId() { return targetItemId; }
@@ -201,8 +279,9 @@ public class AutomationManager {
         entry.setEnchantmentLevel(level);
         entry.setMaxPrice(emeraldCost);
         
-        this.filterEntries.clear();
-        this.filterEntries.add(entry);
+        List<FilterEntry> list = filtersByProfession.computeIfAbsent(activeProfessionKey, k -> new ArrayList<>());
+        list.clear();
+        list.add(entry);
     }
 
     public void configureTargetItem(ResourceLocation itemId, int itemCount, int emeraldCost) {
@@ -217,38 +296,106 @@ public class AutomationManager {
         entry.setMinCount(itemCount);
         entry.setMaxPrice(emeraldCost);
         
-        this.filterEntries.clear();
-        this.filterEntries.add(entry);
+        List<FilterEntry> list = filtersByProfession.computeIfAbsent(activeProfessionKey, k -> new ArrayList<>());
+        list.clear();
+        list.add(entry);
     }
     
-    // New filter system getters and setters
+    // Per-profession filter getters and setters
     public List<FilterEntry> getFilterEntries() {
-        // Migrate old configuration if necessary
-        migrateOldConfigToFilters();
-        return new ArrayList<>(filterEntries);
+        return getFilterEntries(activeProfessionKey);
     }
-    
-    public void setFilterEntries(List<FilterEntry> entries) {
-        if (entries == null) {
-            this.filterEntries = new ArrayList<>();
-        } else {
-            this.filterEntries = new ArrayList<>(entries);
+
+    public List<FilterEntry> getFilterEntries(String professionKey) {
+        migrateOldConfigToFilters();
+        List<FilterEntry> list = filtersByProfession.get(normalizeProfessionKey(professionKey));
+        if (list == null) return new ArrayList<>();
+        List<FilterEntry> copy = new ArrayList<>(list.size());
+        for (FilterEntry entry : list) {
+            copy.add(new FilterEntry(entry));
         }
-        // Clear old config as it's been replaced by the filter system
+        return copy;
+    }
+
+    public void setFilterEntries(List<FilterEntry> entries) {
+        setFilterEntries(activeProfessionKey, entries);
+    }
+
+    public void setFilterEntries(String professionKey, List<FilterEntry> entries) {
+        String key = normalizeProfessionKey(professionKey);
+        if (entries == null || entries.isEmpty()) {
+            filtersByProfession.remove(key);
+        } else {
+            List<FilterEntry> copy = new ArrayList<>(entries.size());
+            for (FilterEntry entry : entries) {
+                copy.add(new FilterEntry(entry));
+            }
+            filtersByProfession.put(key, copy);
+        }
         this.targetEnchantment = null;
         this.targetEnchantmentId = null;
         this.targetItemId = null;
-        
-        // Auto-save filters to maintain session persistence
         saveFiltersToConfig();
     }
-    
+
     public boolean isMatchAny() {
-        return matchAny;
+        return isMatchAny(activeProfessionKey);
     }
-    
+
+    public boolean isMatchAny(String professionKey) {
+        return matchAnyByProfession.getOrDefault(normalizeProfessionKey(professionKey), true);
+    }
+
     public void setMatchAny(boolean matchAny) {
-        this.matchAny = matchAny;
+        setMatchAny(activeProfessionKey, matchAny);
+    }
+
+    public void setMatchAny(String professionKey, boolean matchAny) {
+        matchAnyByProfession.put(normalizeProfessionKey(professionKey), matchAny);
+    }
+
+    public Map<String, List<FilterEntry>> getAllFiltersByProfession() {
+        migrateOldConfigToFilters();
+        Map<String, List<FilterEntry>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, List<FilterEntry>> e : filtersByProfession.entrySet()) {
+            List<FilterEntry> list = new ArrayList<>(e.getValue().size());
+            for (FilterEntry f : e.getValue()) {
+                list.add(new FilterEntry(f));
+            }
+            copy.put(e.getKey(), list);
+        }
+        return copy;
+    }
+
+    public Map<String, Boolean> getAllMatchAnyByProfession() {
+        return new LinkedHashMap<>(matchAnyByProfession);
+    }
+
+    public void setAllProfessionProfiles(Map<String, List<FilterEntry>> allFilters, Map<String, Boolean> allMatchAny) {
+        filtersByProfession.clear();
+        matchAnyByProfession.clear();
+        if (allFilters != null) {
+            for (Map.Entry<String, List<FilterEntry>> e : allFilters.entrySet()) {
+                if (e.getValue() != null && !e.getValue().isEmpty()) {
+                    List<FilterEntry> copy = new ArrayList<>(e.getValue().size());
+                    for (FilterEntry f : e.getValue()) {
+                        copy.add(new FilterEntry(f));
+                    }
+                    filtersByProfession.put(normalizeProfessionKey(e.getKey()), copy);
+                }
+            }
+        }
+        if (allMatchAny != null) {
+            for (Map.Entry<String, Boolean> e : allMatchAny.entrySet()) {
+                if (e.getValue() != null) {
+                    matchAnyByProfession.put(normalizeProfessionKey(e.getKey()), e.getValue());
+                }
+            }
+        }
+        this.targetEnchantment = null;
+        this.targetEnchantmentId = null;
+        this.targetItemId = null;
+        saveFiltersToConfig();
     }
     
     @Nullable
@@ -260,7 +407,8 @@ public class AutomationManager {
      * Migrate from old single-target system to new filter system
      */
     private void migrateOldConfigToFilters() {
-        if (filterEntries.isEmpty() && (targetEnchantment != null || targetItemId != null)) {
+        List<FilterEntry> active = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
+        if (active.isEmpty() && (targetEnchantment != null || targetItemId != null)) {
             FilterEntry entry = new FilterEntry();
             
             if (targetEnchantment != null) {
@@ -274,7 +422,7 @@ public class AutomationManager {
             }
             
             entry.setMaxPrice(maxEmeraldCost);
-            filterEntries.add(entry);
+            filtersByProfession.computeIfAbsent(activeProfessionKey, k -> new ArrayList<>()).add(entry);
         }
     }
 
@@ -282,9 +430,9 @@ public class AutomationManager {
         this.targetEnchantment = null;
         this.targetEnchantmentId = null;
         this.targetItemId = null;
-        this.filterEntries.clear();
+        this.filtersByProfession.remove(activeProfessionKey);
         this.lastMatchedFilter = null;
-        EasyAutoCyclerMod.LOGGER.info("Cleared target trade.");
+        EasyAutoCyclerMod.LOGGER.info("Cleared target trade for {}.", activeProfessionKey);
         this.sendMessageToPlayer(Component.literal("Cleared target trade. Automation will not stop automatically."));
     }
 
@@ -312,31 +460,35 @@ public class AutomationManager {
             return; 
         }
         
-        // Check if we have any filters
+        MerchantScreen merchantScreen = (MerchantScreen) currentScreen;
+        VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(merchantScreen);
+        this.activeProfessionKey = ctx.professionKey();
+
+        // Check if we have any filters for this profession
         migrateOldConfigToFilters();
-        if (filterEntries.isEmpty()) {
-            this.sendMessageToPlayer(Component.literal("Warning: No filters configured. Cycling will not stop automatically."));
-            EasyAutoCyclerMod.LOGGER.warn("Starting cycle without filters defined."); 
-        }
-        
-        // Check if we have any enabled filters or legacy targets
-        List<FilterEntry> enabledFilters = filterEntries.stream()
+        List<FilterEntry> profFilters = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
+        List<FilterEntry> enabledFilters = profFilters.stream()
             .filter(FilterEntry::isEnabled)
             .collect(Collectors.toList());
-            
+
         if (enabledFilters.isEmpty() && targetEnchantment == null && targetItemId == null) {
-            this.sendMessageToPlayer(Component.literal("Warning: No target trade configured. Cycling will not stop automatically."));
-            EasyAutoCyclerMod.LOGGER.warn("Starting cycle without target definition."); 
+            this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.error.noconfig_profession", ctx.displayLabel()));
+            EasyAutoCyclerMod.LOGGER.warn("Starting cycle without filters defined for {}.", activeProfessionKey);
         }
-        
+
+        reloadClientSettings();
+
         if (isRunning.compareAndSet(false, true)) {
-            EasyAutoCyclerMod.LOGGER.debug("Starting network-synchronized villager trade cycling.");
-            this.sendMessageToPlayer(Component.literal("Auto-cycling started. Press button again to stop."));
+            EasyAutoCyclerMod.LOGGER.debug("Starting network-synchronized villager trade cycling for {}.", activeProfessionKey);
+            this.sendMessageToPlayer(Component.translatable(
+                "chat.easyautocycler.started_profession", ctx.displayLabel(), enabledFilters.size()));
             this.waitingForOfferUpdate = false;
             this.waitingForOfferTicks = 0;
             this.currentCycles = 0;
+            this.runStartTimeMs = System.currentTimeMillis();
+            this.delayCountdownTicks = 0;
             this.lastMatchedFilter = null;
-            evaluateAndMaybeCycle((MerchantScreen) currentScreen);
+            evaluateAndMaybeCycle(merchantScreen);
         }
     }
 
@@ -344,11 +496,12 @@ public class AutomationManager {
         if (isRunning.compareAndSet(true, false)) { 
             waitingForOfferUpdate = false;
             waitingForOfferTicks = 0;
+            delayCountdownTicks = 0;
             EasyAutoCyclerMod.LOGGER.debug("Stopping villager trade cycling. Reason: {}", reason); 
         } 
     }
 
-    // Simplified canCycle method using handlers
+    // Simplified canCycle method using handlers with fallback between Easy Villagers and Trade Cycling
     public boolean canCycle(AbstractContainerMenu menu) {
         if (!initialized) return false;
         
@@ -356,10 +509,13 @@ public class AutomationManager {
             return false;
         }
         
-        if (easyVillagersLoaded && easyVillagersHandler != null) {
-            return ((EasyVillagersHandler)easyVillagersHandler).canCycle(merchantMenu);
-        } else if (tradeCyclingLoaded && tradeCyclingHandler != null) {
-            return ((TradeCyclingHandler)tradeCyclingHandler).canCycle(merchantMenu);
+        if (easyVillagersLoaded && easyVillagersHandler != null
+                && ((EasyVillagersHandler) easyVillagersHandler).canCycle(merchantMenu)) {
+            return true;
+        }
+        if (tradeCyclingLoaded && tradeCyclingHandler != null
+                && ((TradeCyclingHandler) tradeCyclingHandler).canCycle(merchantMenu)) {
+            return true;
         }
         
         return false;
@@ -377,18 +533,30 @@ public class AutomationManager {
             return; 
         }
 
+        if (checkQuitLimits()) {
+            return;
+        }
+
         if (waitingForOfferUpdate) {
             waitingForOfferTicks++;
-            if (waitingForOfferTicks >= OFFER_UPDATE_TIMEOUT_TICKS) {
+            int timeoutTicks = Math.max(20, packetTimeoutSeconds * 20);
+            if (waitingForOfferTicks >= timeoutTicks) {
                 this.sendMessageToPlayer(Component.literal("§cTimed out waiting for updated villager trades."));
-                EasyAutoCyclerMod.LOGGER.warn("No merchant-offers acknowledgement received after {} ticks", OFFER_UPDATE_TIMEOUT_TICKS);
+                EasyAutoCyclerMod.LOGGER.warn("No merchant-offers acknowledgement received after {} ticks", timeoutTicks);
                 stop("Merchant offers update timed out");
             }
             return; 
         }
 
-        // Normally the merchant-offers packet drives the loop. This tick path only
-        // retries readiness if the integration temporarily reports canCycle=false.
+        if (delayCountdownTicks > 0) {
+            delayCountdownTicks--;
+            if (delayCountdownTicks > 0) {
+                return;
+            }
+        }
+
+        // Normally the merchant-offers packet drives the loop. This tick path
+        // handles configured delay countdowns and retries if canCycle was temporarily false.
         evaluateAndMaybeCycle(screen);
     }
 
@@ -409,16 +577,34 @@ public class AutomationManager {
         waitingForOfferUpdate = false;
         waitingForOfferTicks = 0;
         EasyAutoCyclerMod.LOGGER.trace("Received merchant-offers acknowledgement for cycle {}", currentCycles);
-        evaluateAndMaybeCycle(screen);
+
+        if (matchesAnyConfiguredTarget(screen.getMenu().getOffers())) {
+            return;
+        }
+
+        if (checkQuitLimits()) {
+            return;
+        }
+
+        if (cycleDelayTicks > 0) {
+            delayCountdownTicks = cycleDelayTicks;
+            return;
+        }
+
+        sendNextCycleIfReady(screen);
     }
 
     private void evaluateAndMaybeCycle(MerchantScreen screen) {
         if (!isRunning.get() || waitingForOfferUpdate) return;
+        if (checkQuitLimits()) return;
+        if (matchesAnyConfiguredTarget(screen.getMenu().getOffers())) return;
+        sendNextCycleIfReady(screen);
+    }
 
-        MerchantOffers offers = screen.getMenu().getOffers();
-        
-        // Check for trades using the new filter system first
-        List<FilterEntry> enabledFilters = filterEntries.stream()
+    private boolean matchesAnyConfiguredTarget(MerchantOffers offers) {
+        // Check for trades using the active profession's filters first
+        List<FilterEntry> activeFilters = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
+        List<FilterEntry> enabledFilters = activeFilters.stream()
             .filter(FilterEntry::isEnabled)
             .collect(Collectors.toList());
             
@@ -431,7 +617,7 @@ public class AutomationManager {
             this.sendMessageToPlayer(message);
             playSuccessSound();
             stop("Target trade found with filter"); 
-            return;
+            return true;
         }
         // Legacy system support (only if no enabled filters exist)
         else if (enabledFilters.isEmpty()) {
@@ -440,17 +626,22 @@ public class AutomationManager {
                 this.sendMessageToPlayer(Component.literal("§aTarget trade found!"));
                 playSuccessSound();
                 stop("Target trade found"); 
-                return; 
+                return true; 
             } else if (cycleMode == MODE_ITEM && targetItemId != null && checkTradesForItem(offers)) {
                 EasyAutoCyclerMod.LOGGER.debug("Target item trade FOUND!");
                 this.sendMessageToPlayer(Component.literal("§aTarget item trade found!"));
                 playSuccessSound();
                 stop("Target item trade found"); 
-                return; 
+                return true; 
             }
         }
-        
-        if (canCycle(screen.getMenu())) {
+        return false;
+    }
+
+    private void sendNextCycleIfReady(MerchantScreen screen) {
+        if (!isRunning.get() || waitingForOfferUpdate) return;
+        MerchantMenu menu = screen.getMenu();
+        if (canCycle(menu)) {
             // Set the in-flight flag first so an extremely fast integrated-server
             // response cannot be mistaken for an unsolicited offers update.
             waitingForOfferUpdate = true;
@@ -459,10 +650,12 @@ public class AutomationManager {
             EasyAutoCyclerMod.LOGGER.trace("Sending cycle trades packet (Cycle {})", currentCycles);
 
             boolean sent = false;
-            if (easyVillagersLoaded && easyVillagersHandler != null) {
-                sent = ((EasyVillagersHandler)easyVillagersHandler).sendCyclePacket();
-            } else if (tradeCyclingLoaded && tradeCyclingHandler != null) {
-                sent = ((TradeCyclingHandler)tradeCyclingHandler).sendCyclePacket();
+            if (easyVillagersLoaded && easyVillagersHandler != null
+                    && ((EasyVillagersHandler) easyVillagersHandler).canCycle(menu)) {
+                sent = ((EasyVillagersHandler) easyVillagersHandler).sendCyclePacket();
+            } else if (tradeCyclingLoaded && tradeCyclingHandler != null
+                    && ((TradeCyclingHandler) tradeCyclingHandler).canCycle(menu)) {
+                sent = ((TradeCyclingHandler) tradeCyclingHandler).sendCyclePacket();
             }
 
             if (!sent) {
@@ -472,6 +665,33 @@ public class AutomationManager {
         } else {
             EasyAutoCyclerMod.LOGGER.trace("canCycle() returned false, waiting...");
         }
+    }
+
+    private boolean checkQuitLimits() {
+        if (!isRunning.get()) return false;
+        if (quitAfterSeconds > 0) {
+            long elapsedMs = System.currentTimeMillis() - runStartTimeMs;
+            if (elapsedMs >= quitAfterSeconds * 1000L) {
+                playStopSound();
+                sendMessageToPlayer(Component.translatable(
+                    "chat.easyautocycler.quit.timeout",
+                    quitAfterSeconds,
+                    currentCycles
+                ));
+                stop("Reached time limit");
+                return true;
+            }
+        }
+        if (maxCycles > 0 && currentCycles >= maxCycles) {
+            playStopSound();
+            sendMessageToPlayer(Component.translatable(
+                "chat.easyautocycler.quit.max_cycles",
+                currentCycles
+            ));
+            stop("Reached max cycles");
+            return true;
+        }
+        return false;
     }    private boolean checkTradesForEnchantment(MerchantOffers offers) {
         if (targetEnchantment == null) return false;
         for (MerchantOffer offer : offers) { 
@@ -575,14 +795,26 @@ public class AutomationManager {
             EasyAutoCyclerMod.LOGGER.error("Failed to play 'trade found' sound effect", e); 
         }
     }
+
+    private void playStopSound() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getSoundManager() != null) {
+                mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.VILLAGER_NO, 1.0F));
+            }
+        } catch (Exception e) {
+            EasyAutoCyclerMod.LOGGER.error("Failed to play stop sound effect", e);
+        }
+    }
     
     /**
      * Check trades using the new filter system
      */
     private boolean checkTradesWithFilters(MerchantOffers offers) {
-        if (filterEntries.isEmpty()) return false;
+        List<FilterEntry> activeFilters = filtersByProfession.getOrDefault(activeProfessionKey, List.of());
+        if (activeFilters.isEmpty()) return false;
         
-        List<FilterEntry> enabledFilters = filterEntries.stream()
+        List<FilterEntry> enabledFilters = activeFilters.stream()
             .filter(FilterEntry::isEnabled)
             .collect(Collectors.toList());
             
@@ -590,7 +822,7 @@ public class AutomationManager {
         
         this.lastMatchedFilter = null;
         
-        if (matchAny) {
+        if (isMatchAny(activeProfessionKey)) {
             // OR mode: any filter match is sufficient
             for (FilterEntry filter : enabledFilters) {
                 if (checkTradeWithFilter(offers, filter)) {
@@ -627,8 +859,12 @@ public class AutomationManager {
             
             boolean priceMatches = false;
             
-            // Determine what payment item we're looking for (null = emeralds)
-            if (filter.getPaymentItemId() == null) {
+            // Determine what payment item we're looking for
+            if (filter.isAnyPaymentItem()) {
+                if (!costA.isEmpty() && costA.getCount() <= filter.getMaxPrice()) {
+                    priceMatches = true;
+                }
+            } else if (filter.getPaymentItemId() == null) {
                 // Default to emerald payments
                 if (costA.is(Items.EMERALD) && costA.getCount() <= filter.getMaxPrice()) {
                     priceMatches = true;
@@ -723,18 +959,28 @@ public class AutomationManager {
     }
     
     /**
-     * Load filters from configuration file
+     * Load per-profession filter profiles from configuration file
      */
     public void loadFiltersFromConfig() {
         FilterConfig.Config config = FilterConfig.loadFilters();
-        this.filterEntries = FilterConfig.dataToFilters(config.filters);
-        this.matchAny = config.matchAny;
+        this.filtersByProfession.clear();
+        this.matchAnyByProfession.clear();
+        if (config.professionProfiles != null) {
+            for (Map.Entry<String, FilterConfig.ProfessionProfile> e : config.professionProfiles.entrySet()) {
+                String key = normalizeProfessionKey(e.getKey());
+                FilterConfig.ProfessionProfile profile = e.getValue();
+                if (profile == null) continue;
+                this.filtersByProfession.put(key, FilterConfig.dataToFilters(
+                    profile.filters != null ? profile.filters : List.of()));
+                this.matchAnyByProfession.put(key, profile.matchAny);
+            }
+        }
     }
     
     /**
-     * Save filters to configuration file
+     * Save all per-profession filter profiles to configuration file
      */
     public void saveFiltersToConfig() {
-        FilterConfig.saveFilters(this.filterEntries, this.matchAny);
+        FilterConfig.saveProfessionProfiles(this.filtersByProfession, this.matchAnyByProfession);
     }
 }

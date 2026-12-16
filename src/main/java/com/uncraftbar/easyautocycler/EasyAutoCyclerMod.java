@@ -1,6 +1,7 @@
 package com.uncraftbar.easyautocycler;
 
 import com.mojang.logging.LogUtils;
+import com.uncraftbar.easyautocycler.trade.VillagerContextTracker;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
@@ -38,6 +39,7 @@ public class EasyAutoCyclerMod {
         LOGGER.info("Client setup");
         NeoForge.EVENT_BUS.register(new ClientEventHandler());
         NeoForge.EVENT_BUS.register(new InputHandler());
+        NeoForge.EVENT_BUS.register(VillagerContextTracker.INSTANCE);
         LOGGER.info("Client event handlers registered.");
     }
 

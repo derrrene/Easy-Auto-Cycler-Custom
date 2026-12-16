@@ -27,8 +27,15 @@ public final class ClientConfig {
         public String buttonLocation = ButtonLocation.TOP_LEFT.name();
         public int buttonOffsetX = 0;
         public int buttonOffsetY = 0;
+        public int cycleDelayTicks = 0;
+        public int quitAfterSeconds = 0;
+        public int maxCycles = 0;
+        public int packetTimeoutSeconds = 5;
 
         public ButtonLocation parsedButtonLocation() {
+            if (buttonLocation == null) {
+                return ButtonLocation.TOP_LEFT;
+            }
             try {
                 return ButtonLocation.valueOf(buttonLocation.trim().toUpperCase(Locale.ROOT));
             } catch (RuntimeException ignored) {
@@ -36,25 +43,40 @@ public final class ClientConfig {
                 return ButtonLocation.TOP_LEFT;
             }
         }
+
+        public Config sanitize() {
+            if (buttonLocation == null || buttonLocation.isBlank()) {
+                buttonLocation = ButtonLocation.TOP_LEFT.name();
+            }
+            cycleDelayTicks = Math.max(0, Math.min(200, cycleDelayTicks));
+            quitAfterSeconds = Math.max(0, Math.min(86400, quitAfterSeconds));
+            maxCycles = Math.max(0, Math.min(1_000_000, maxCycles));
+            packetTimeoutSeconds = Math.max(1, Math.min(60, packetTimeoutSeconds));
+            return this;
+        }
     }
 
     public static Config load() {
         if (!CONFIG_FILE.exists()) {
-            Config defaults = new Config();
+            Config defaults = new Config().sanitize();
             save(defaults);
             return defaults;
         }
 
         try (FileReader reader = new FileReader(CONFIG_FILE)) {
             Config config = GSON.fromJson(reader, Config.class);
-            return config == null ? new Config() : config;
+            return (config == null ? new Config() : config).sanitize();
         } catch (IOException | RuntimeException exception) {
             EasyAutoCyclerMod.LOGGER.error("Failed to load client configuration", exception);
-            return new Config();
+            return new Config().sanitize();
         }
     }
 
-    private static void save(Config config) {
+    public static void save(Config config) {
+        if (config == null) {
+            config = new Config();
+        }
+        config.sanitize();
         File parent = CONFIG_FILE.getParentFile();
         if (parent != null) parent.mkdirs();
         try (FileWriter writer = new FileWriter(CONFIG_FILE)) {

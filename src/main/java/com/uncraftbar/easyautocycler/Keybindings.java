@@ -11,9 +11,11 @@ public class Keybindings {
     public static final String KEY_CATEGORY_AUTO_TRADER = "key.category.easyautocycler";
     public static final String KEY_TOGGLE_AUTO_TRADE = "key.easyautocycler.toggle_auto_trade";
     public static final String KEY_OPEN_CONFIG = "key.easyautocycler.open_config";
+    public static final String KEY_OPEN_TRADES = "key.easyautocycler.open_trades";
 
     public static KeyMapping toggleAutoTradeKey;
     public static KeyMapping openConfigKey;
+    public static KeyMapping openTradesKey;
 
     public static void registerKeyMappings(RegisterKeyMappingsEvent event) {
         toggleAutoTradeKey = new KeyMapping(
@@ -33,6 +35,15 @@ public class Keybindings {
                 KEY_CATEGORY_AUTO_TRADER
         );
         event.register(openConfigKey);
+
+        openTradesKey = new KeyMapping(
+                KEY_OPEN_TRADES,
+                KeyConflictContext.UNIVERSAL,
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_V,
+                KEY_CATEGORY_AUTO_TRADER
+        );
+        event.register(openTradesKey);
 
         EasyAutoCyclerMod.LOGGER.info("Registered key mappings");
     }

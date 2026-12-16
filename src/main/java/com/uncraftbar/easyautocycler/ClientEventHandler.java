@@ -1,17 +1,18 @@
 package com.uncraftbar.easyautocycler;
 
-import com.uncraftbar.easyautocycler.gui.CustomImageButton;
 import com.uncraftbar.easyautocycler.config.ClientConfig;
-import net.minecraft.resources.ResourceLocation;
+import com.uncraftbar.easyautocycler.gui.ConfigScreen;
+import com.uncraftbar.easyautocycler.gui.CustomImageButton;
+import com.uncraftbar.easyautocycler.gui.GuiTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
-import com.uncraftbar.easyautocycler.gui.ConfigScreen;
 
 public class ClientEventHandler {
 
@@ -47,8 +48,7 @@ public class ClientEventHandler {
 
             Minecraft mc = Minecraft.getInstance();
 
-            CustomImageButton configButton = new CycleAwareImageButton(
-                    merchantScreen,
+            CustomImageButton configButton = new CustomImageButton(
                     configButtonX, configButtonY, buttonWidth, buttonHeight,
                     CONFIG_BUTTON_NORMAL_RL,
                     CONFIG_BUTTON_HOVER_RL,
@@ -84,6 +84,42 @@ public class ClientEventHandler {
             EasyAutoCyclerMod.LOGGER.debug("MerchantScreen closing."); } }
     @SubscribeEvent public void onClientTickPost(ClientTickEvent.Post event) {
         if (AutomationManager.INSTANCE.isRunning()) {AutomationManager.INSTANCE.clientTick(); } }
+
+    @SubscribeEvent
+    public void onScreenRenderPost(ScreenEvent.Render.Post event) {
+        if (!(event.getScreen() instanceof MerchantScreen merchantScreen)) return;
+        if (!AutomationManager.INSTANCE.isRunning()) return;
+
+        Minecraft mc = Minecraft.getInstance();
+        int leftPos = (merchantScreen.width - 276) / 2;
+        int topPos = (merchantScreen.height - 166) / 2;
+
+        AutomationManager mgr = AutomationManager.INSTANCE;
+        StringBuilder sb = new StringBuilder("Cycling: ");
+        sb.append(mgr.getCurrentCycles());
+        if (mgr.getMaxCycles() > 0) {
+            sb.append('/').append(mgr.getMaxCycles());
+        }
+        sb.append("  |  ");
+        if (mgr.getQuitAfterSeconds() > 0) {
+            sb.append("Quit in ").append(mgr.getRemainingSeconds()).append("s");
+        } else {
+            sb.append(mgr.getElapsedSeconds()).append("s");
+        }
+        sb.append("  |  ");
+        sb.append(mgr.getCycleDelayTicks() <= 0 ? "Max speed" : mgr.getCycleDelayTicks() + "t delay");
+
+        String text = sb.toString();
+        int textW = mc.font.width(text);
+        int boxW = textW + 12;
+        int boxX = leftPos + (276 - boxW) / 2;
+        int boxY = Math.max(4, topPos - 18);
+
+        GuiGraphics graphics = event.getGuiGraphics();
+        graphics.fill(boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.PANEL);
+        GuiTheme.outline(graphics, boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.ACCENT);
+        graphics.drawString(mc.font, text, boxX + 6, boxY + 3, GuiTheme.TEXT, false);
+    }
     private static class CycleAwareImageButton extends CustomImageButton {
         private final MerchantScreen merchantScreen;
         private boolean cycleAvailable;

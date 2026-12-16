@@ -5,6 +5,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -36,6 +37,9 @@ public class FilterEditorScreen extends Screen {
     private EditBox minCountInput;
     private SuggestingEditBox paymentItemInput;
     private EditBox maxPriceInput;
+    private CycleButton<Boolean> anyPaymentButton;
+    private boolean anyPayment;
+    private boolean initialAnyPayment;
     private Component statusText = Component.empty();
     private String initialEnchantmentId;
     private String initialEnchantmentLevel;
@@ -58,7 +62,7 @@ public class FilterEditorScreen extends Screen {
     protected void init() {
         super.init();
         initSuggestions();
-        panel = GuiLayout.centeredPanel(width, height, 390, 220);
+        panel = GuiLayout.centeredPanel(width, height, 390, 248);
 
         int left = panel.innerLeft();
         int gap = 12;
@@ -84,6 +88,24 @@ public class FilterEditorScreen extends Screen {
             Component.translatable("gui.easyautocycler.filter.max_price"), String.valueOf(filter.getMaxPrice()));
         paymentItemInput.setTooltip(Tooltip.create(
             Component.translatable("gui.easyautocycler.filter.payment_item.tooltip")));
+
+        this.anyPayment = filter.isAnyPaymentItem();
+        this.initialAnyPayment = this.anyPayment;
+        int anyPayY = firstY + fieldStep * 2 + FIELD_HEIGHT + 6;
+        anyPaymentButton = CycleButton.<Boolean>builder(val -> Component.translatable(
+                val ? "gui.easyautocycler.filter.any_payment_on" : "gui.easyautocycler.filter.any_payment_off"))
+            .withValues(false, true)
+            .withInitialValue(anyPayment)
+            .displayOnlyValue()
+            .create(left, anyPayY, panel.innerWidth(), GuiTheme.CONTROL_HEIGHT, Component.empty(),
+                (button, value) -> {
+                    anyPayment = value;
+                    paymentItemInput.setEditable(!anyPayment);
+                    paymentItemInput.active = !anyPayment;
+                });
+        addRenderableWidget(anyPaymentButton);
+        paymentItemInput.setEditable(!anyPayment);
+        paymentItemInput.active = !anyPayment;
 
         initialEnchantmentId = enchantmentIdInput.getValue();
         initialEnchantmentLevel = enchantmentLevelInput.getValue();
@@ -155,6 +177,7 @@ public class FilterEditorScreen extends Screen {
         filter.setItemId(itemId);
         filter.setMinCount(count);
         filter.setPaymentItemId(paymentId);
+        filter.setAnyPaymentItem(anyPayment);
         filter.setMaxPrice(price);
 
         if (!filter.isValid()) {
@@ -257,6 +280,7 @@ public class FilterEditorScreen extends Screen {
                 || !initialItemId.equals(itemIdInput.getValue())
                 || !initialMinCount.equals(minCountInput.getValue())
                 || !initialPaymentItem.equals(paymentItemInput.getValue())
+                || anyPayment != initialAnyPayment
                 || !initialMaxPrice.equals(maxPriceInput.getValue()));
     }
 

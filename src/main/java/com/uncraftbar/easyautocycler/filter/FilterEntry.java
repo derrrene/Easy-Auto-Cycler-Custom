@@ -22,6 +22,7 @@ public class FilterEntry {
     
     // Payment criteria
     private ResourceLocation paymentItemId; // null = emeralds (default)
+    private boolean anyPaymentItem = false;
     private int maxPrice = 64;
 
     public FilterEntry() {
@@ -38,6 +39,7 @@ public class FilterEntry {
         this.enchantmentId = other.enchantmentId;
         this.enchantmentLevel = other.enchantmentLevel;
         this.paymentItemId = other.paymentItemId;
+        this.anyPaymentItem = other.anyPaymentItem;
         this.maxPrice = other.maxPrice;
     }
 
@@ -90,6 +92,14 @@ public class FilterEntry {
         this.paymentItemId = paymentItemId;
     }
 
+    public boolean isAnyPaymentItem() {
+        return anyPaymentItem;
+    }
+
+    public void setAnyPaymentItem(boolean anyPaymentItem) {
+        this.anyPaymentItem = anyPaymentItem;
+    }
+
     public int getMaxPrice() {
         return maxPrice;
     }
@@ -129,8 +139,8 @@ public class FilterEntry {
             component.append(Component.literal("  ×" + minCount).withStyle(ChatFormatting.GRAY));
         }
         component.append(Component.literal("  •  ≤" + maxPrice + " ").withStyle(ChatFormatting.DARK_GRAY));
-        component.append(Component.literal(paymentItemId == null ? "emeralds" : paymentItemId.getPath())
-            .withStyle(ChatFormatting.GREEN));
+        String payLabel = anyPaymentItem ? "any" : (paymentItemId == null ? "emeralds" : paymentItemId.getPath());
+        component.append(Component.literal(payLabel).withStyle(ChatFormatting.GREEN));
 
         return component;
     }

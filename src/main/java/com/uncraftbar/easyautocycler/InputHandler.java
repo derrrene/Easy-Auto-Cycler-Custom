@@ -16,13 +16,29 @@ public class InputHandler {
         Minecraft mc = Minecraft.getInstance();
         Screen currentScreen = mc.screen;
 
-        if (currentScreen instanceof MerchantScreen && Keybindings.toggleAutoTradeKey != null) {
-            if (Keybindings.toggleAutoTradeKey.matches(event.getKey(), event.getScanCode())
+        if (currentScreen instanceof MerchantScreen merchantScreen) {
+            if (Keybindings.toggleAutoTradeKey != null
+                    && Keybindings.toggleAutoTradeKey.matches(event.getKey(), event.getScanCode())
                     && event.getAction() == GLFW.GLFW_PRESS) {
                 EasyAutoCyclerMod.LOGGER.info("--- Toggle Key Pressed (MerchantScreen)! ---");
                 AutomationManager.INSTANCE.toggle();
                 return;
             }
+            if (Keybindings.openTradesKey != null
+                    && Keybindings.openTradesKey.matches(event.getKey(), event.getScanCode())
+                    && event.getAction() == GLFW.GLFW_PRESS) {
+                mc.setScreen(new ConfigScreen(merchantScreen,
+                        Component.translatable("gui.easyautocycler.config.title"),
+                        ConfigScreen.Tab.POSSIBLE_TRADES));
+                return;
+            }
+        }
+
+        if (currentScreen == null && Keybindings.openTradesKey != null && Keybindings.openTradesKey.consumeClick()) {
+            mc.setScreen(new ConfigScreen(null,
+                    Component.translatable("gui.easyautocycler.config.title"),
+                    ConfigScreen.Tab.POSSIBLE_TRADES));
+            return;
         }
 
         if (Keybindings.openConfigKey != null && Keybindings.openConfigKey.consumeClick()) {
