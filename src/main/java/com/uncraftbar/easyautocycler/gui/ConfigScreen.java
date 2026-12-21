@@ -2,6 +2,7 @@ package com.uncraftbar.easyautocycler.gui;
 
 import com.uncraftbar.easyautocycler.AutomationManager;
 import com.uncraftbar.easyautocycler.filter.FilterEntry;
+import com.uncraftbar.easyautocycler.trade.GearCategory;
 import com.uncraftbar.easyautocycler.trade.PossibleTradeEntry;
 import com.uncraftbar.easyautocycler.trade.VillagerContextTracker;
 import com.uncraftbar.easyautocycler.trade.VillagerTradeAnalyzer;
@@ -52,7 +53,8 @@ public class ConfigScreen extends Screen {
     public enum SortMode {
         BY_LEVEL("gui.easyautocycler.trades.sort.level"),
         LOWEST_PRICE("gui.easyautocycler.trades.sort.price"),
-        NAME("gui.easyautocycler.trades.sort.name");
+        NAME("gui.easyautocycler.trades.sort.name"),
+        BY_GEAR("gui.easyautocycler.trades.sort.gear");
 
         private final String langKey;
 
@@ -98,6 +100,7 @@ public class ConfigScreen extends Screen {
     private List<PossibleTradeEntry> allTrades = List.of();
     private List<PossibleTradeEntry> filteredTrades = List.of();
     private int tierFilter = 0; // 0 = All, 1..5 = level
+    private GearCategory gearFilter = GearCategory.ALL;
     private SortMode sortMode = SortMode.BY_LEVEL;
     private boolean maxLevelBooksOnly = false;
     private String searchQuery = "";
@@ -290,12 +293,10 @@ public class ConfigScreen extends Screen {
     }
 
     private void initPossibleTradesTab(int left, int contentWidth, int bodyTop) {
-        // Row 1: Search + Max-Level Books toggle + Tier + Sort
+        // Row 1: Search + Gear Category filter
         int row1Y = bodyTop;
-        int booksW = contentWidth < 400 ? Math.min(90, contentWidth / 4) : 92;
-        int tierW = contentWidth < 400 ? Math.min(72, contentWidth / 5) : 76;
-        int sortW = contentWidth < 400 ? Math.min(76, contentWidth / 5) : 80;
-        int searchW = Math.max(64, contentWidth - booksW - tierW - sortW - GuiTheme.GAP * 3);
+        int gearW = contentWidth < 400 ? Math.min(108, contentWidth / 3) : 116;
+        int searchW = Math.max(80, contentWidth - gearW - GuiTheme.GAP);
 
         searchBox = new EditBox(font, left, row1Y, searchW, GuiTheme.CONTROL_HEIGHT,
             Component.translatable("gui.easyautocycler.trades.search"));
@@ -307,13 +308,31 @@ public class ConfigScreen extends Screen {
         });
         addRenderableWidget(searchBox);
 
-        int booksX = left + searchW + GuiTheme.GAP;
+        int gearX = left + searchW + GuiTheme.GAP;
+        CycleButton<GearCategory> gearBtn = CycleButton.<GearCategory>builder(GearCategory::label)
+            .withValues(GearCategory.values())
+            .withInitialValue(gearFilter)
+            .displayOnlyValue()
+            .create(gearX, row1Y, contentWidth - searchW - GuiTheme.GAP, GuiTheme.CONTROL_HEIGHT, Component.empty(),
+                (b, val) -> {
+                    gearFilter = val;
+                    applyFilterAndSort();
+                });
+        gearBtn.setTooltip(Tooltip.create(Component.translatable("gui.easyautocycler.trades.gear.tooltip")));
+        addRenderableWidget(gearBtn);
+
+        // Row 2: Max-Level Books toggle + Tier + Sort
+        int row2Y = row1Y + GuiTheme.CONTROL_HEIGHT + 4;
+        int availableW = contentWidth - GuiTheme.GAP * 2;
+        int booksW = availableW * 38 / 100;
+        int tierW = availableW * 30 / 100;
+
         CycleButton<Boolean> maxBooksBtn = CycleButton.<Boolean>builder(val -> Component.translatable(
                 val ? "gui.easyautocycler.trades.books.max_only" : "gui.easyautocycler.trades.books.all"))
             .withValues(false, true)
             .withInitialValue(maxLevelBooksOnly)
             .displayOnlyValue()
-            .create(booksX, row1Y, booksW, GuiTheme.CONTROL_HEIGHT, Component.empty(),
+            .create(left, row2Y, booksW, GuiTheme.CONTROL_HEIGHT, Component.empty(),
                 (b, val) -> {
                     maxLevelBooksOnly = val;
                     applyFilterAndSort();
@@ -321,7 +340,7 @@ public class ConfigScreen extends Screen {
         maxBooksBtn.setTooltip(Tooltip.create(Component.translatable("gui.easyautocycler.trades.books.max_only.tooltip")));
         addRenderableWidget(maxBooksBtn);
 
-        int tierX = booksX + booksW + GuiTheme.GAP;
+        int tierX = left + booksW + GuiTheme.GAP;
         CycleButton<Integer> tierBtn = CycleButton.<Integer>builder(tier -> tier == 0
                 ? Component.translatable("gui.easyautocycler.trades.tier.all")
                 : Component.translatable(tier == 1
@@ -330,7 +349,7 @@ public class ConfigScreen extends Screen {
             .withValues(0, 1, 2, 3, 4, 5)
             .withInitialValue(tierFilter)
             .displayOnlyValue()
-            .create(tierX, row1Y, tierW, GuiTheme.CONTROL_HEIGHT, Component.empty(),
+            .create(tierX, row2Y, tierW, GuiTheme.CONTROL_HEIGHT, Component.empty(),
                 (b, val) -> {
                     tierFilter = val;
                     applyFilterAndSort();
@@ -342,15 +361,16 @@ public class ConfigScreen extends Screen {
             .withValues(SortMode.values())
             .withInitialValue(sortMode)
             .displayOnlyValue()
-            .create(sortX, row1Y, Math.max(60, left + contentWidth - sortX), GuiTheme.CONTROL_HEIGHT, Component.empty(),
+            .create(sortX, row2Y, Math.max(60, left + contentWidth - sortX), GuiTheme.CONTROL_HEIGHT, Component.empty(),
                 (b, val) -> {
                     sortMode = val;
                     applyFilterAndSort();
                 });
         addRenderableWidget(sortBtn);
 
-        // Row 2 (22px tall) is the Lowest Price Summary Banner
-        int listY = row1Y + GuiTheme.CONTROL_HEIGHT + 24;
+        // Row 3 (18px tall) is the Lowest Price Summary Banner
+        int bannerY = row2Y + GuiTheme.CONTROL_HEIGHT + 4;
+        int listY = bannerY + 18 + 4;
         int footerTop = panel.bottom() - FOOTER_HEIGHT;
         tradesContainer = new ScrollableContainer(left, listY, contentWidth, Math.max(54, footerTop - listY - 4));
         addRenderableWidget(tradesContainer);
@@ -502,7 +522,7 @@ public class ConfigScreen extends Screen {
 
     private void renderPossibleTradesTabOverlay(GuiGraphics graphics, int left, int contentWidth) {
         int bodyTop = panel.y() + HEADER_HEIGHT + TAB_BAR_HEIGHT + 2 + PROF_BAR_HEIGHT + 2;
-        int bannerY = bodyTop + GuiTheme.CONTROL_HEIGHT + 4;
+        int bannerY = bodyTop + (GuiTheme.CONTROL_HEIGHT + 4) * 2;
         GuiTheme.section(graphics, left, bannerY, left + contentWidth, bannerY + 18);
         if (cachedLowestBanner != null) {
             graphics.drawString(font, cachedLowestBanner, left + 6, bannerY + 5, GuiTheme.TEXT, false);
@@ -727,6 +747,7 @@ public class ConfigScreen extends Screen {
         for (PossibleTradeEntry entry : allTrades) {
             if (tierFilter > 0 && entry.getTier() != tierFilter) continue;
             if (maxLevelBooksOnly && !entry.isMaxLevelEnchantment()) continue;
+            if (!entry.matchesGear(gearFilter)) continue;
             if (!entry.matchesSearch(lower)) continue;
             list.add(entry);
         }
@@ -740,6 +761,10 @@ public class ConfigScreen extends Screen {
                 .thenComparing(PossibleTradeEntry::getDisplayName, String.CASE_INSENSITIVE_ORDER);
             case NAME -> Comparator.comparing(PossibleTradeEntry::getDisplayName, String.CASE_INSENSITIVE_ORDER)
                 .thenComparingInt(PossibleTradeEntry::getTier);
+            case BY_GEAR -> Comparator.comparingInt(PossibleTradeEntry::getPrimaryGearSortOrder)
+                .thenComparingInt(PossibleTradeEntry::getTier)
+                .thenComparingInt(PossibleTradeEntry::getMinCostA)
+                .thenComparing(PossibleTradeEntry::getDisplayName, String.CASE_INSENSITIVE_ORDER);
         };
         list.sort(comparator);
         filteredTrades = list;
@@ -898,6 +923,11 @@ public class ConfigScreen extends Screen {
         return panel;
     }
 
+    @Nullable
+    public MerchantScreen getOriginMerchantScreen() {
+        return previousScreen instanceof MerchantScreen ms ? ms : null;
+    }
+
     @Override
     public boolean isPauseScreen() {
         return false;
@@ -983,7 +1013,7 @@ public class ConfigScreen extends Screen {
                     recordTooltip(costB);
                 } else if (entry.hasPossibleRandomEnchants() && mouseX < addBtnX) {
                     recordCustomTooltip(getRandomEnchantTooltip());
-                } else if (isInside(mouseX, mouseY, resultX, iconY, 16, 16)) {
+                } else if (mouseX >= resultX && mouseX < addBtnX) {
                     recordTooltip(entry.getResultStack());
                 }
             }

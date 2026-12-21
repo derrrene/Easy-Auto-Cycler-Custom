@@ -3,6 +3,8 @@ package com.uncraftbar.easyautocycler;
 import com.uncraftbar.easyautocycler.config.ClientConfig;
 import com.uncraftbar.easyautocycler.gui.ConfigScreen;
 import com.uncraftbar.easyautocycler.gui.CustomImageButton;
+import com.uncraftbar.easyautocycler.gui.FilterEditorScreen;
+import com.uncraftbar.easyautocycler.gui.GuiLayout;
 import com.uncraftbar.easyautocycler.gui.GuiTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -95,12 +97,15 @@ public class ClientEventHandler {
 
     @SubscribeEvent
     public void onScreenRenderPost(ScreenEvent.Render.Post event) {
-        if (!(event.getScreen() instanceof MerchantScreen merchantScreen)) return;
+        Screen screen = event.getScreen();
         if (!AutomationManager.INSTANCE.isRunning()) return;
 
+        boolean isMerchant = screen instanceof MerchantScreen;
+        boolean isConfig = screen instanceof ConfigScreen;
+        boolean isEditor = screen instanceof FilterEditorScreen;
+        if (!isMerchant && !isConfig && !isEditor) return;
+
         Minecraft mc = Minecraft.getInstance();
-        int leftPos = (merchantScreen.width - 276) / 2;
-        int topPos = (merchantScreen.height - 166) / 2;
 
         AutomationManager mgr = AutomationManager.INSTANCE;
         int cycles = mgr.getCurrentCycles();
@@ -135,14 +140,37 @@ public class ClientEventHandler {
             cachedHudWidth = mc.font.width(cachedHudText);
         }
 
-        int boxW = cachedHudWidth + 12;
-        int boxX = leftPos + (276 - boxW) / 2;
-        int boxY = Math.max(4, topPos - 18);
+        String text = cachedHudText;
+        int textWidth = cachedHudWidth;
+        int boxW;
+        int boxX;
+        int boxY;
+
+        if (isMerchant) {
+            int leftPos = (screen.width - 276) / 2;
+            int topPos = (screen.height - 166) / 2;
+            boxW = textWidth + 12;
+            boxX = leftPos + (276 - boxW) / 2;
+            boxY = Math.max(4, topPos - 18);
+        } else {
+            GuiLayout.Bounds panel = isConfig
+                ? ((ConfigScreen) screen).getPanelBounds()
+                : ((FilterEditorScreen) screen).getPanelBounds();
+            if (panel == null) return;
+            boxW = textWidth + 12;
+            if (boxW > panel.innerWidth() - 185) {
+                text = "Cycling: " + cycles;
+                textWidth = mc.font.width(text);
+                boxW = textWidth + 12;
+            }
+            boxX = Math.max(panel.innerLeft(), panel.innerRight() - boxW);
+            boxY = panel.y() + 5;
+        }
 
         GuiGraphics graphics = event.getGuiGraphics();
         graphics.fill(boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.PANEL);
         GuiTheme.outline(graphics, boxX, boxY, boxX + boxW, boxY + 14, GuiTheme.ACCENT);
-        graphics.drawString(mc.font, cachedHudText, boxX + 6, boxY + 3, GuiTheme.TEXT, false);
+        graphics.drawString(mc.font, text, boxX + 6, boxY + 3, GuiTheme.TEXT, false);
     }
     private static class CycleAwareImageButton extends CustomImageButton {
         private final MerchantScreen merchantScreen;

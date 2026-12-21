@@ -3,6 +3,8 @@ package com.uncraftbar.easyautocycler;
 import com.uncraftbar.easyautocycler.config.ClientConfig;
 import com.uncraftbar.easyautocycler.config.FilterConfig;
 import com.uncraftbar.easyautocycler.filter.FilterEntry;
+import com.uncraftbar.easyautocycler.gui.ConfigScreen;
+import com.uncraftbar.easyautocycler.gui.FilterEditorScreen;
 import com.uncraftbar.easyautocycler.trade.PossibleTradeEntry;
 import com.uncraftbar.easyautocycler.trade.VillagerContextTracker;
 import com.uncraftbar.easyautocycler.trade.VillagerTradeAnalyzer;
@@ -227,6 +229,12 @@ public class AutomationManager {
         this.quitAfterSeconds = cfg.quitAfterSeconds;
         this.maxCycles = cfg.maxCycles;
         this.packetTimeoutSeconds = cfg.packetTimeoutSeconds;
+        if (this.delayCountdownTicks > this.cycleDelayTicks) {
+            this.delayCountdownTicks = this.cycleDelayTicks;
+        }
+        if (isRunning.get()) {
+            checkQuitLimits();
+        }
     }
 
     public void applyClientSettings(int delayTicks, int quitSec, int maxCyc) {
@@ -239,6 +247,12 @@ public class AutomationManager {
         this.quitAfterSeconds = cfg.quitAfterSeconds;
         this.maxCycles = cfg.maxCycles;
         this.packetTimeoutSeconds = cfg.packetTimeoutSeconds;
+        if (this.delayCountdownTicks > this.cycleDelayTicks) {
+            this.delayCountdownTicks = this.cycleDelayTicks;
+        }
+        if (isRunning.get()) {
+            checkQuitLimits();
+        }
     }
 
     public void addFilterAndSave(FilterEntry entry) {
@@ -251,6 +265,7 @@ public class AutomationManager {
         migrateOldConfigToFilters();
         if (addFilterInternal(key, entry)) {
             saveFiltersToConfig();
+            recheckRunningOffers();
         }
     }
 
@@ -453,6 +468,7 @@ public class AutomationManager {
         this.targetEnchantmentId = null;
         this.targetItemId = null;
         saveFiltersToConfig();
+        recheckRunningOffers();
     }
 
     public boolean isMatchAny() {
@@ -513,6 +529,7 @@ public class AutomationManager {
         this.targetEnchantmentId = null;
         this.targetItemId = null;
         saveFiltersToConfig();
+        recheckRunningOffers();
     }
     
     @Nullable
@@ -555,6 +572,38 @@ public class AutomationManager {
 
     public void toggle() { if (isRunning.get()) { stop("Toggled off by user"); } else { start(); } }
 
+    @Nullable
+    private MerchantScreen resolveOriginMerchantScreen(@Nullable Screen screen) {
+        if (screen instanceof MerchantScreen ms) return ms;
+        if (screen instanceof ConfigScreen cs) return cs.getOriginMerchantScreen();
+        if (screen instanceof FilterEditorScreen fs) return fs.getOriginMerchantScreen();
+        return null;
+    }
+
+    @Nullable
+    private MerchantMenu resolveActiveMerchantMenu() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return null;
+        Screen screen = mc.screen;
+        if (screen instanceof MerchantScreen ms) return ms.getMenu();
+        if ((screen instanceof ConfigScreen || screen instanceof FilterEditorScreen)
+                && mc.player.containerMenu instanceof MerchantMenu mm) {
+            MerchantScreen origin = resolveOriginMerchantScreen(screen);
+            if (origin != null && origin.getMenu() == mm) {
+                return mm;
+            }
+        }
+        return null;
+    }
+
+    private void recheckRunningOffers() {
+        if (!isRunning.get()) return;
+        MerchantMenu menu = resolveActiveMerchantMenu();
+        if (menu != null) {
+            matchesAnyConfiguredTarget(menu.getOffers());
+        }
+    }
+
     private void start() {
         Screen currentScreen = Minecraft.getInstance().screen;
         String screenName = (currentScreen != null) ? currentScreen.getClass().getName() : "null";
@@ -571,20 +620,21 @@ public class AutomationManager {
             EasyAutoCyclerMod.LOGGER.error("Cannot start: No supported trading mod detected");
             return;
         }
-          if (!(currentScreen instanceof MerchantScreen)) {
+        MerchantMenu activeMenu = resolveActiveMerchantMenu();
+        if (activeMenu == null) {
             this.sendMessageToPlayer(Component.literal("Error: Villager trade screen not open."));
             EasyAutoCyclerMod.LOGGER.warn("Cannot start: Screen check failed. Screen was: {}", screenName); 
             return; 
         }
         
-        MerchantScreen merchantScreen = (MerchantScreen) currentScreen;
-        if (!merchantScreen.getMenu().getOffers().isEmpty() && !canCycle(merchantScreen.getMenu())) {
+        MerchantScreen originScreen = resolveOriginMerchantScreen(currentScreen);
+        if (!activeMenu.getOffers().isEmpty() && !canCycle(activeMenu)) {
             this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.error.cannot_cycle"));
             EasyAutoCyclerMod.LOGGER.debug("Cannot start cycling: villager trades are locked or cannot cycle");
             return;
         }
         reconcileMismatchedProfessionFilters(Minecraft.getInstance().level);
-        VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(merchantScreen);
+        VillagerContextTracker.VillagerContext ctx = VillagerContextTracker.INSTANCE.resolveForScreen(originScreen);
         this.activeProfessionKey = ctx.professionKey();
 
         // Check if we have any filters for this profession
@@ -628,7 +678,7 @@ public class AutomationManager {
             this.runStartTimeMs = System.currentTimeMillis();
             this.delayCountdownTicks = 0;
             this.lastMatchedFilter = null;
-            evaluateAndMaybeCycle(merchantScreen);
+            evaluateAndMaybeCycle(activeMenu);
         }
     }
 
@@ -668,7 +718,8 @@ public class AutomationManager {
             return;
         }
         
-        if (!(Minecraft.getInstance().screen instanceof MerchantScreen screen)) { 
+        MerchantMenu menu = resolveActiveMerchantMenu();
+        if (menu == null) { 
             stop("Screen closed"); 
             return; 
         }
@@ -695,7 +746,7 @@ public class AutomationManager {
             }
         }
 
-        if (currentCycles > 0 && !waitingForOfferUpdate && delayCountdownTicks == 0 && !canCycle(screen.getMenu())) {
+        if (currentCycles > 0 && !waitingForOfferUpdate && delayCountdownTicks == 0 && !canCycle(menu)) {
             this.sendMessageToPlayer(Component.translatable("chat.easyautocycler.stopped.locked"));
             playStopSound();
             stop("Villager trades locked");
@@ -704,7 +755,7 @@ public class AutomationManager {
 
         // Normally the merchant-offers packet drives the loop. This tick path
         // handles configured delay countdowns and retries if canCycle was temporarily false.
-        evaluateAndMaybeCycle(screen);
+        evaluateAndMaybeCycle(menu);
     }
 
     /**
@@ -714,18 +765,19 @@ public class AutomationManager {
     public void onMerchantOffersUpdated(int containerId) {
         if (!isRunning.get() || !waitingForOfferUpdate) return;
 
-        if (!(Minecraft.getInstance().screen instanceof MerchantScreen screen)) {
+        MerchantMenu menu = resolveActiveMerchantMenu();
+        if (menu == null) {
             stop("Screen closed");
             return;
         }
 
-        if (screen.getMenu().containerId != containerId) return;
+        if (menu.containerId != containerId) return;
 
         waitingForOfferUpdate = false;
         waitingForOfferTicks = 0;
         EasyAutoCyclerMod.LOGGER.trace("Received merchant-offers acknowledgement for cycle {}", currentCycles);
 
-        if (matchesAnyConfiguredTarget(screen.getMenu().getOffers())) {
+        if (matchesAnyConfiguredTarget(menu.getOffers())) {
             return;
         }
 
@@ -738,14 +790,14 @@ public class AutomationManager {
             return;
         }
 
-        sendNextCycleIfReady(screen);
+        sendNextCycleIfReady(menu);
     }
 
-    private void evaluateAndMaybeCycle(MerchantScreen screen) {
+    private void evaluateAndMaybeCycle(MerchantMenu menu) {
         if (!isRunning.get() || waitingForOfferUpdate) return;
         if (checkQuitLimits()) return;
-        if (matchesAnyConfiguredTarget(screen.getMenu().getOffers())) return;
-        sendNextCycleIfReady(screen);
+        if (matchesAnyConfiguredTarget(menu.getOffers())) return;
+        sendNextCycleIfReady(menu);
     }
 
     private boolean matchesAnyConfiguredTarget(MerchantOffers offers) {
@@ -788,9 +840,8 @@ public class AutomationManager {
         return false;
     }
 
-    private void sendNextCycleIfReady(MerchantScreen screen) {
+    private void sendNextCycleIfReady(MerchantMenu menu) {
         if (!isRunning.get() || waitingForOfferUpdate) return;
-        MerchantMenu menu = screen.getMenu();
         boolean useEV = initialized && easyVillagersLoaded && easyVillagersHandler != null
             && ((EasyVillagersHandler) easyVillagersHandler).canCycle(menu);
         boolean useTC = initialized && !useEV && tradeCyclingLoaded && tradeCyclingHandler != null

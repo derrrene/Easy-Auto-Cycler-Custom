@@ -60,7 +60,7 @@ public class ScrollableContainer extends AbstractWidget {
         if (this.visible) {
             boolean mouseInside = isMouseOver(mouseX, mouseY);
             int childMouseX = mouseInside ? mouseX : Integer.MIN_VALUE;
-            int childMouseY = mouseInside ? mouseY + scrollOffset : Integer.MIN_VALUE;
+            int childMouseY = mouseInside ? mouseY : Integer.MIN_VALUE;
 
             // Set up scissor to clip widgets that are outside the visible area
             guiGraphics.enableScissor(
@@ -70,17 +70,16 @@ public class ScrollableContainer extends AbstractWidget {
                 getY() + height
             );
             
-            // Draw children with scroll offset
+            // Draw children at real screen-space Y so scissor/hover checks work when scrolled
             for (AbstractWidget widget : widgets) {
                 if (isChildVisible(widget)) {
-                    // Apply scroll offset by translating the graphics context
-                    guiGraphics.pose().pushPose();
-                    guiGraphics.pose().translate(0, -scrollOffset, 0);
-                    
-                    // Render widget with adjusted mouse coordinates (or suppressed if pointer is outside viewport)
-                    widget.render(guiGraphics, childMouseX, childMouseY, partialTick);
-                    
-                    guiGraphics.pose().popPose();
+                    int origY = widget.getY();
+                    widget.setY(origY - scrollOffset);
+                    try {
+                        widget.render(guiGraphics, childMouseX, childMouseY, partialTick);
+                    } finally {
+                        widget.setY(origY);
+                    }
                 }
             }
             
@@ -140,14 +139,16 @@ public class ScrollableContainer extends AbstractWidget {
             }
             
             // Check for child widget interaction
-            double adjustedMouseY = mouseY + scrollOffset;
             for (AbstractWidget widget : widgets) {
                 if (isChildVisible(widget)) {
-                    // Adjust mouse position for scrolling before checking child
-                    if (widget.isMouseOver(mouseX, adjustedMouseY)) {
-                        if (widget.mouseClicked(mouseX, adjustedMouseY, button)) {
+                    int origY = widget.getY();
+                    widget.setY(origY - scrollOffset);
+                    try {
+                        if (widget.isMouseOver(mouseX, mouseY) && widget.mouseClicked(mouseX, mouseY, button)) {
                             return true;
                         }
+                    } finally {
+                        widget.setY(origY);
                     }
                 }
             }
@@ -169,11 +170,16 @@ public class ScrollableContainer extends AbstractWidget {
         }
         
         // Check if any child widget wants to handle the drag
-        double adjustedMouseY = mouseY + scrollOffset;
         for (AbstractWidget widget : widgets) {
-            if (isChildVisible(widget) && widget.isMouseOver(mouseX, adjustedMouseY)) {
-                if (widget.mouseDragged(mouseX, adjustedMouseY, button, dragX, dragY)) {
-                    return true;
+            if (isChildVisible(widget)) {
+                int origY = widget.getY();
+                widget.setY(origY - scrollOffset);
+                try {
+                    if (widget.isMouseOver(mouseX, mouseY) && widget.mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
+                        return true;
+                    }
+                } finally {
+                    widget.setY(origY);
                 }
             }
         }
@@ -189,11 +195,16 @@ public class ScrollableContainer extends AbstractWidget {
         }
         
         // Check if any child widget wants to handle the release
-        double adjustedMouseY = mouseY + scrollOffset;
         for (AbstractWidget widget : widgets) {
             if (isChildVisible(widget)) {
-                if (widget.mouseReleased(mouseX, adjustedMouseY, button)) {
-                    return true;
+                int origY = widget.getY();
+                widget.setY(origY - scrollOffset);
+                try {
+                    if (widget.mouseReleased(mouseX, mouseY, button)) {
+                        return true;
+                    }
+                } finally {
+                    widget.setY(origY);
                 }
             }
         }

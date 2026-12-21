@@ -41,11 +41,14 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Computes all possible trades and exact/probed lowest prices for any villager profession
@@ -257,36 +260,117 @@ public final class VillagerTradeAnalyzer {
         Level level,
         Map<String, PossibleTradeEntry> out
     ) {
-        String className = listing.getClass().getName();
-        if (className.endsWith("EnchantBookForEmeralds")) {
-            analyzeEnchantBookListing(listing, tier, level, out);
+        VillagerTrades.ItemListing target = unwrapListing(listing);
+        if (isListingOfClass(target.getClass(), "EnchantBookForEmeralds")) {
+            analyzeEnchantBookListing(target, tier, level, out);
             return;
         }
-        if (className.endsWith("EnchantedItemForEmeralds")) {
-            analyzeEnchantedItemListing(listing, tier, level, out);
+        if (isListingOfClass(target.getClass(), "EnchantedItemForEmeralds")) {
+            analyzeEnchantedItemListing(target, tier, level, out);
             return;
         }
-        if (className.endsWith("TreasureMapForEmeralds")) {
-            analyzeTreasureMapListing(listing, tier, out);
+        if (isListingOfClass(target.getClass(), "TreasureMapForEmeralds")) {
+            analyzeTreasureMapListing(target, tier, out);
             return;
         }
+        String className = target.getClass().getName();
         if (className.endsWith("EmeraldForItems")
                 || className.endsWith("ItemsForEmeralds")
                 || className.endsWith("ItemsAndEmeraldsToItems")
                 || className.endsWith("EmeraldsForVillagerTypeItem")
                 || className.endsWith("SuspiciousStewForEmerald")) {
-            probeOffer(listing, tier, dummy, MIN_BOUNDARY_RNG, out);
+            probeOffer(target, tier, dummy, MIN_BOUNDARY_RNG, out);
             return;
         }
 
-        // General probe for all vanilla & modded ItemListings: min boundary, max boundary, and 64 samples
-        probeOffer(listing, tier, dummy, MIN_BOUNDARY_RNG, out);
-        probeOffer(listing, tier, dummy, MAX_BOUNDARY_RNG, out);
+        // General probe into per-listing map so random enchanted book generators can be recognized & expanded
+        Map<String, PossibleTradeEntry> listingOut = new LinkedHashMap<>();
+        probeOffer(target, tier, dummy, MIN_BOUNDARY_RNG, listingOut);
+        probeOffer(target, tier, dummy, MAX_BOUNDARY_RNG, listingOut);
         RandomSource seededRng = RandomSource.create(0L);
         for (int seed = 1; seed <= 64; seed++) {
             seededRng.setSeed(seed * 7919L + tier * 31L);
-            probeOffer(listing, tier, dummy, seededRng, out);
+            probeOffer(target, tier, dummy, seededRng, listingOut);
         }
+
+        expandIfRandomBookGenerator(target, tier, level, listingOut);
+        for (Map.Entry<String, PossibleTradeEntry> e : listingOut.entrySet()) {
+            mergeOrInsert(out, e.getKey(), e.getValue());
+        }
+    }
+
+    private static void expandIfRandomBookGenerator(
+        VillagerTrades.ItemListing listing,
+        int tier,
+        Level level,
+        Map<String, PossibleTradeEntry> listingOut
+    ) {
+        if (listingOut.size() < 2) return;
+        ResourceLocation bookId = BuiltInRegistries.ITEM.getKey(Items.ENCHANTED_BOOK);
+        ResourceLocation emeraldId = BuiltInRegistries.ITEM.getKey(Items.EMERALD);
+
+        var registry = level.registryAccess().registryOrThrow(Registries.ENCHANTMENT);
+        int tradeableHits = 0;
+        Set<ResourceLocation> distinctEnchants = new HashSet<>();
+        List<PossibleTradeEntry> rolledBooks = new ArrayList<>();
+
+        for (PossibleTradeEntry entry : listingOut.values()) {
+            if (!bookId.equals(entry.getResultItemId()) || !emeraldId.equals(entry.getCostAItemId())) continue;
+            if (entry.getEnchantmentId() != null) {
+                distinctEnchants.add(entry.getEnchantmentId());
+                rolledBooks.add(entry);
+                Optional<Holder.Reference<Enchantment>> h = registry.getHolder(entry.getEnchantmentId());
+                if (h.isPresent() && h.get().is(EnchantmentTags.TRADEABLE)) {
+                    tradeableHits++;
+                }
+            }
+        }
+        if (distinctEnchants.size() < 2) return;
+
+        // Expand analytical bounds for any rolled book entries so none stay stuck as "Fixed"
+        for (PossibleTradeEntry entry : rolledBooks) {
+            Optional<Holder.Reference<Enchantment>> h = registry.getHolder(entry.getEnchantmentId());
+            if (h.isEmpty()) continue;
+            int lvl = Math.max(1, entry.getEnchantmentLevel());
+            boolean doublePrice = h.get().is(EnchantmentTags.DOUBLE_TRADE_PRICE);
+            int minCost = 2 + 3 * lvl;
+            int maxCost = 2 + (5 + lvl * 10 - 1) + 3 * lvl;
+            if (doublePrice) {
+                minCost *= 2;
+                maxCost *= 2;
+            }
+            minCost = Math.min(64, Math.max(1, minCost));
+            maxCost = Math.min(64, Math.max(minCost, maxCost));
+            entry.mergeCosts(minCost, maxCost, entry.getMinCostB(), entry.getMaxCostB(), 1, 1);
+        }
+
+        if (tradeableHits >= 2) {
+            analyzeEnchantBookListing(listing, tier, level, listingOut);
+        }
+    }
+
+    private static VillagerTrades.ItemListing unwrapListing(VillagerTrades.ItemListing listing) {
+        VillagerTrades.ItemListing current = listing;
+        Set<Object> visited = new HashSet<>();
+        for (int depth = 0; depth < 4 && visited.add(current); depth++) {
+            VillagerTrades.ItemListing inner = null;
+            for (Class<?> c = current.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    try {
+                        f.setAccessible(true);
+                        Object val = f.get(current);
+                        if (val instanceof VillagerTrades.ItemListing wrapped && !visited.contains(wrapped)) {
+                            inner = wrapped;
+                            break;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (inner != null) break;
+            }
+            if (inner == null) break;
+            current = inner;
+        }
+        return current;
     }
 
     @SuppressWarnings("unchecked")
@@ -303,6 +387,9 @@ public final class VillagerTradeAnalyzer {
 
             var registry = level.registryAccess().registryOrThrow(Registries.ENCHANTMENT);
             Optional<HolderSet.Named<Enchantment>> namedOpt = registry.getTag(tag);
+            if (namedOpt.isEmpty() && !EnchantmentTags.TRADEABLE.equals(tag)) {
+                namedOpt = registry.getTag(EnchantmentTags.TRADEABLE);
+            }
             if (namedOpt.isEmpty()) return;
 
             ResourceLocation bookId = BuiltInRegistries.ITEM.getKey(Items.ENCHANTED_BOOK);
@@ -316,6 +403,8 @@ public final class VillagerTradeAnalyzer {
                 int low = Math.max(ench.getMinLevel(), minLevel);
                 int high = Math.min(ench.getMaxLevel(), maxLevel);
                 boolean doublePrice = holder.is(EnchantmentTags.DOUBLE_TRADE_PRICE);
+                EnumSet<GearCategory> gear = GearCategory.classifyEnchantment(ench);
+                int gearOrder = GearCategory.primarySortOrder(gear, true);
 
                 for (int lvl = low; lvl <= high; lvl++) {
                     // Vanilla EnchantBookForEmeralds: j = 2 + random.nextInt(5 + l * 10) + 3 * l
@@ -334,7 +423,8 @@ public final class VillagerTradeAnalyzer {
                     book.set(DataComponents.STORED_ENCHANTMENTS, mut.toImmutable());
 
                     String name = Enchantment.getFullname(holder, lvl).getString();
-                    String key = tier + "|" + bookId + "|" + enchId + "|" + lvl + "|" + emeraldId + "|" + bookId;
+                    ResourceLocation plainBookId = BuiltInRegistries.ITEM.getKey(Items.BOOK);
+                    String key = tier + "|" + bookId + "|" + enchId + ":" + lvl + ",|" + emeraldId + "|" + plainBookId;
                     mergeOrInsert(
                         out,
                         key,
@@ -348,6 +438,7 @@ public final class VillagerTradeAnalyzer {
                             lvl,
                             high,
                             false,
+                            List.of(),
                             new ItemStack(Items.EMERALD, minCost),
                             emeraldId,
                             minCost,
@@ -356,7 +447,9 @@ public final class VillagerTradeAnalyzer {
                             BuiltInRegistries.ITEM.getKey(Items.BOOK),
                             1,
                             1,
-                            name
+                            name,
+                            gear,
+                            gearOrder
                         )
                     );
                 }
@@ -388,6 +481,8 @@ public final class VillagerTradeAnalyzer {
                 ? displayStack.getHoverName().getString() + " (Random Enchant)"
                 : displayStack.getHoverName().getString() + " (" + randomEnchants.size() + " possible enchants)";
             String key = tier + "|" + itemId + "|random_enchant|" + emeraldId;
+            EnumSet<GearCategory> gear = GearCategory.classifyItem(displayStack, itemId);
+            int gearOrder = GearCategory.primarySortOrder(gear, false);
 
             mergeOrInsert(
                 out,
@@ -411,7 +506,9 @@ public final class VillagerTradeAnalyzer {
                     null,
                     0,
                     0,
-                    name
+                    name,
+                    gear,
+                    gearOrder
                 )
             );
         } catch (Throwable t) {
@@ -665,28 +762,50 @@ public final class VillagerTradeAnalyzer {
         ResourceLocation enchId = null;
         int enchLvl = 1;
         int enchMaxLvl = 1;
-        StringBuilder variantKey = new StringBuilder();
+        List<String> variantParts = new ArrayList<>();
+        List<String> enchNames = new ArrayList<>();
 
         ItemEnchantments stored = result.get(DataComponents.STORED_ENCHANTMENTS);
         if (stored != null && !stored.isEmpty()) {
             for (Holder<Enchantment> h : stored.keySet()) {
-                enchId = h.unwrapKey().map(ResourceKey::location).orElse(null);
-                enchLvl = stored.getLevel(h);
-                enchMaxLvl = Math.max(1, h.value().getMaxLevel());
-                variantKey.append(enchId).append(':').append(enchLvl).append(',');
+                ResourceLocation id = h.unwrapKey().map(ResourceKey::location).orElse(null);
+                int lvl = stored.getLevel(h);
+                if (enchId == null) {
+                    enchId = id;
+                    enchLvl = lvl;
+                    enchMaxLvl = Math.max(1, h.value().getMaxLevel());
+                }
+                variantParts.add(id + ":" + lvl);
+                enchNames.add(Enchantment.getFullname(h, lvl).getString());
             }
         }
         ItemEnchantments directEnch = result.get(DataComponents.ENCHANTMENTS);
         if (directEnch != null && !directEnch.isEmpty()) {
             for (Holder<Enchantment> h : directEnch.keySet()) {
+                ResourceLocation id = h.unwrapKey().map(ResourceKey::location).orElse(null);
+                int lvl = directEnch.getLevel(h);
                 if (enchId == null) {
-                    enchId = h.unwrapKey().map(ResourceKey::location).orElse(null);
-                    enchLvl = directEnch.getLevel(h);
+                    enchId = id;
+                    enchLvl = lvl;
                     enchMaxLvl = Math.max(1, h.value().getMaxLevel());
                 }
-                variantKey.append(h.unwrapKey().map(ResourceKey::location).orElse(null))
-                    .append(':').append(directEnch.getLevel(h)).append(',');
+                variantParts.add(id + ":" + lvl);
+                if (stored == null || stored.isEmpty()) {
+                    enchNames.add(Enchantment.getFullname(h, lvl).getString());
+                }
             }
+        }
+
+        if (result.is(Items.ENCHANTED_BOOK) && (stored == null || stored.isEmpty())
+                && directEnch != null && !directEnch.isEmpty()) {
+            result = result.copy();
+            result.set(DataComponents.STORED_ENCHANTMENTS, directEnch);
+        }
+
+        Collections.sort(variantParts);
+        StringBuilder variantKey = new StringBuilder();
+        for (String part : variantParts) {
+            variantKey.append(part).append(',');
         }
 
         PotionContents potion = result.get(DataComponents.POTION_CONTENTS);
@@ -695,7 +814,29 @@ public final class VillagerTradeAnalyzer {
         }
 
         String displayName = result.getHoverName().getString();
+        if (result.is(Items.ENCHANTED_BOOK)) {
+            if (!enchNames.isEmpty()) {
+                displayName = String.join(", ", enchNames);
+            } else if (displayName.equals(new ItemStack(Items.ENCHANTED_BOOK).getHoverName().getString())) {
+                displayName = "Enchanted Book (Random)";
+            }
+        }
         String key = tier + "|" + resultId + "|" + variantKey + "|" + costAId + "|" + costBId;
+        EnumSet<GearCategory> gear;
+        int gearOrder;
+        if (result.is(Items.ENCHANTED_BOOK)) {
+            gear = EnumSet.noneOf(GearCategory.class);
+            ItemEnchantments bookEnchs = (stored != null && !stored.isEmpty()) ? stored : directEnch;
+            if (bookEnchs != null && !bookEnchs.isEmpty()) {
+                for (Holder<Enchantment> h : bookEnchs.keySet()) {
+                    gear.addAll(GearCategory.classifyEnchantment(h.value()));
+                }
+            }
+            gearOrder = GearCategory.primarySortOrder(gear, true);
+        } else {
+            gear = GearCategory.classifyItem(result, resultId);
+            gearOrder = GearCategory.primarySortOrder(gear, false);
+        }
 
         mergeOrInsert(
             out,
@@ -710,6 +851,7 @@ public final class VillagerTradeAnalyzer {
                 enchLvl,
                 enchMaxLvl,
                 false,
+                List.of(),
                 costA,
                 costAId,
                 costA.getCount(),
@@ -718,7 +860,9 @@ public final class VillagerTradeAnalyzer {
                 costBId,
                 costB.isEmpty() ? 0 : costB.getCount(),
                 costB.isEmpty() ? 0 : costB.getCount(),
-                displayName
+                displayName,
+                gear,
+                gearOrder
             )
         );
     }
@@ -737,6 +881,15 @@ public final class VillagerTradeAnalyzer {
                 entry.getMaxResultCount()
             );
         }
+    }
+
+    private static boolean isListingOfClass(Class<?> cls, String suffix) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            if (c.getName().endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int getIntField(Object target, String preferredName, int fallback) {

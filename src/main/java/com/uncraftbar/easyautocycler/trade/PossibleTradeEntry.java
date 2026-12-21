@@ -10,6 +10,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -49,6 +50,8 @@ public class PossibleTradeEntry {
 
     private final String displayName;
     private final String searchText;
+    private final EnumSet<GearCategory> gearCategories;
+    private final int primaryGearSortOrder;
     @Nullable private Component cachedLowestPriceComponent;
 
     public PossibleTradeEntry(
@@ -102,6 +105,41 @@ public class PossibleTradeEntry {
         int maxCostB,
         String displayName
     ) {
+        this(
+            tier, resultStack, resultItemId, minResultCount, maxResultCount,
+            enchantmentId, enchantmentLevel, maxEnchantmentLevel, randomEnchanted,
+            possibleRandomEnchants,
+            costAStack, costAItemId, minCostA, maxCostA,
+            costBStack, costBItemId, minCostB, maxCostB,
+            displayName,
+            EnumSet.noneOf(GearCategory.class),
+            999
+        );
+    }
+
+    public PossibleTradeEntry(
+        int tier,
+        ItemStack resultStack,
+        ResourceLocation resultItemId,
+        int minResultCount,
+        int maxResultCount,
+        @Nullable ResourceLocation enchantmentId,
+        int enchantmentLevel,
+        int maxEnchantmentLevel,
+        boolean randomEnchanted,
+        List<RandomEnchantOption> possibleRandomEnchants,
+        ItemStack costAStack,
+        ResourceLocation costAItemId,
+        int minCostA,
+        int maxCostA,
+        ItemStack costBStack,
+        @Nullable ResourceLocation costBItemId,
+        int minCostB,
+        int maxCostB,
+        String displayName,
+        @Nullable EnumSet<GearCategory> gearCategories,
+        int primaryGearSortOrder
+    ) {
         this.tier = tier;
         this.resultStack = resultStack.copy();
         this.resultItemId = resultItemId;
@@ -121,6 +159,10 @@ public class PossibleTradeEntry {
         this.minCostB = minCostB;
         this.maxCostB = maxCostB;
         this.displayName = displayName;
+        this.gearCategories = (gearCategories == null || gearCategories.isEmpty())
+            ? EnumSet.noneOf(GearCategory.class)
+            : EnumSet.copyOf(gearCategories);
+        this.primaryGearSortOrder = primaryGearSortOrder;
 
         StringBuilder sb = new StringBuilder();
         sb.append(displayName).append(' ');
@@ -132,6 +174,12 @@ public class PossibleTradeEntry {
             sb.append(opt.displayName()).append(' ')
               .append(opt.id().toString()).append(' ')
               .append(opt.id().getPath()).append(' ');
+        }
+        for (GearCategory cat : this.gearCategories) {
+            String kw = cat.keywords();
+            if (!kw.isEmpty()) {
+                sb.append(kw).append(' ');
+            }
         }
         sb.append(costAStack.getHoverName().getString()).append(' ');
         sb.append(costAItemId.toString()).append(' ').append(costAItemId.getPath()).append(' ');
@@ -175,6 +223,15 @@ public class PossibleTradeEntry {
     public int getMinCostB() { return minCostB; }
     public int getMaxCostB() { return maxCostB; }
     public String getDisplayName() { return displayName; }
+
+    public boolean matchesGear(@Nullable GearCategory filter) {
+        if (filter == null || filter == GearCategory.ALL) return true;
+        return gearCategories.contains(filter);
+    }
+
+    public int getPrimaryGearSortOrder() {
+        return primaryGearSortOrder;
+    }
 
     public boolean matchesSearch(String lowerQuery) {
         if (lowerQuery == null || lowerQuery.isEmpty()) return true;

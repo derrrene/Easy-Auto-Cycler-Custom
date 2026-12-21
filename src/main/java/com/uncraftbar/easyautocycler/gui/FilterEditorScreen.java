@@ -11,6 +11,7 @@ import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
@@ -220,9 +221,9 @@ public class FilterEditorScreen extends Screen {
         int x, int y, int width, Component label, List<String> suggestions, String value, Consumer<String> onChange
     ) {
         SuggestingEditBox input = new SuggestingEditBox(font, x, y, width, FIELD_HEIGHT, label, suggestions, null);
-        input.setOnChangeListener(onChange);
         input.setMaxLength(256);
         input.setValue(value);
+        input.setOnChangeListener(onChange);
         addRenderableWidget(input);
         return input;
     }
@@ -274,7 +275,7 @@ public class FilterEditorScreen extends Screen {
     }
 
     private void refreshItemScopedEnchantments() {
-        if (enchantmentIdInput == null || professionTrades.isEmpty()) return;
+        if (enchantmentIdInput == null || itemIdInput == null || professionTrades.isEmpty()) return;
         ResourceLocation typedItem = parseItemSilent(itemIdInput.getValue());
         if (typedItem == null) {
             enchantmentIdInput.setSuggestions(enchantmentSuggestions);
@@ -296,7 +297,8 @@ public class FilterEditorScreen extends Screen {
 
     private void updatePriceWarning() {
         statusText = Component.empty();
-        if (professionTrades.isEmpty() || minecraft == null || minecraft.level == null) {
+        if (professionTrades.isEmpty() || minecraft == null || minecraft.level == null
+                || itemIdInput == null || paymentItemInput == null || maxPriceInput == null) {
             warningText = Component.empty();
             return;
         }
@@ -538,6 +540,12 @@ public class FilterEditorScreen extends Screen {
     @Nullable
     public GuiLayout.Bounds getPanelBounds() {
         return panel;
+    }
+
+    @Nullable
+    public MerchantScreen getOriginMerchantScreen() {
+        if (previousScreen instanceof ConfigScreen cs) return cs.getOriginMerchantScreen();
+        return previousScreen instanceof MerchantScreen ms ? ms : null;
     }
 
     @Nullable
